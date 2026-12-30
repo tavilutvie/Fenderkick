@@ -26,7 +26,7 @@ const Graphics = (function () {
     volumetricSteps: LOW ? 10 : 14,
     maxPixelRatio: { low: 1, high: 1.5 }[QUALITY] || 1.35, // auto leaves room for other programs
     exposure: 1.0,
-    bloom: { strength: 0.4, radius: 0.65, threshold: 1.5 },
+    bloom: { strength: 0.48, radius: 0.65, threshold: 1.5 },
   };
 
   // Which cameras see what. Layer 0 is seen by every pass.
@@ -41,7 +41,9 @@ const Graphics = (function () {
   const time = { value: 0 };
   const excitement = { value: 0 }; // 1 right after a goal, then fades
   const shared = {
-    markings: { value: null }, // R = painted lines, G = standing water
+    shade: { value: null }, // how much of each floodlight reaches a place on the pitch
+    markings: { value: null }, // R = painted lines, G = standing water, B = uneven growth
+    grassWidth: { value: 1 }, // wider blades make up for fewer of them
     reflection: { value: null },
     reflectionMatrix: { value: new THREE.Matrix4() },
     // Both cars, the ball and the extra ball: x, y, z, radius. Far away while not in use.
@@ -250,12 +252,12 @@ const Graphics = (function () {
   }
 
   function pbrMaterial(name, options) {
-    const arm = loadMap(name + "_arm.jpg");
+    const arm = loadMap(name + "_arm.webp");
     return new THREE.MeshStandardMaterial(
       Object.assign(
         {
-          map: loadMap(name + "_diff.jpg", true),
-          normalMap: loadMap(name + "_nor.jpg"),
+          map: loadMap(name + "_diff.webp", true),
+          normalMap: loadMap(name + "_nor.webp"),
           aoMap: arm,
           roughnessMap: arm,
           metalnessMap: arm,
@@ -328,6 +330,7 @@ const Graphics = (function () {
   // World units covered by the mask texture, and its sharpness in pixels per unit
   const MASK_SIZE = { x: OUTER.x * 2 + 8, z: OUTER.z * 2 + 8 }, MASK_SCALE = 5.6;
 
+  let waterAt = null;
   function createMasks() {
     // Water is smooth, so it is computed for every 4th pixel and interpolated
     const step = 4;
@@ -376,7 +379,7 @@ const Graphics = (function () {
 
     const image = ctx.getImageData(0, 0, width, height);
     const data = image.data;
-    const water = new Float32Array((columns + 1) * (rows + 1));
+    const water = new Float32Array((columns + 1) * (rows + 1)), growth = new Float32Array(water.length);
     for (let j = 0; j <= rows; j++) {
       for (let i = 0; i <= columns; i++) {
         const x = (i / columns - 0.5) * MASK_SIZE.x;
@@ -388,6 +391,7 @@ const Graphics = (function () {
           Math.exp(-(x * x) / 1800 - Math.pow(Math.abs(z) - HALF_Z + 8, 2) / 260);
         const level = fbm(x * 0.035 + 40, z * 0.035 + 80, 5) + (onPitch ? wear * 0.07 : 0.07);
         water[j * (columns + 1) + i] = smoothstep(0.605, 0.67, level);
+        growth[j * (columns + 1) + i] = noise2(x * 0.09 + 70, z * 0.09 + 70) * 0.6 + noise2(x * 0.4 + 170, z * 0.4 + 170) * 0.4;
       }
     }
     for (let y = 0; y < height; y++) {
@@ -395,10 +399,10 @@ const Graphics = (function () {
       for (let x = 0; x < width; x++) {
         const fx = x / step, i = Math.floor(fx), tx = fx - i;
         const a = j * (columns + 1) + i, below = a + columns + 1;
-        const value =
-          (water[a] * (1 - tx) + water[a + 1] * tx) * (1 - ty) +
-          (water[below] * (1 - tx) + water[below + 1] * tx) * ty;
-        data[(y * width + x) * 4 + 1] = value * 255;
+        const w0 = (1 - tx) * (1 - ty), w1 = tx * (1 - ty), w2 = (1 - tx) * ty, w3 = tx * ty;
+        const at = (y * width + x) * 4;
+        data[at + 1] = (water[a] * w0 + water[a + 1] * w1 + water[below] * w2 + water[below + 1] * w3) * 255;
+        data[at + 2] = (growth[a] * w0 + growth[a + 1] * w1 + growth[below] * w2 + growth[below + 1] * w3) * 255;
       }
     }
     ctx.putImageData(image, 0, 0);
@@ -407,6 +411,9 @@ const Graphics = (function () {
     texture.flipY = false;
     texture.anisotropy = 8;
     shared.markings.value = texture;
+    // How wet the ground is at a place, 0 - 1
+    waterAt = (x, z) =>
+      water[Math.round((z / MASK_SIZE.z + 0.5) * rows) * (columns + 1) + Math.round((x / MASK_SIZE.x + 0.5) * columns)];
   }
 
   // GLSL shared by the turf and the grass blades, so that they always match
@@ -420,7 +427,7 @@ const Graphics = (function () {
       for (int i = 0; i < 4; i++) {
         float d = length(p.xz - uPushers[i].xz) / uPushers[i].w;
         float lift = max(0.0, uPushers[i].y - uPushers[i].w * 0.6 - 2.5);
-        shade *= 1.0 - 0.72 * exp(-d * d * 2.2) * exp(-lift * 0.35);
+        shade *= 1.0 - 0.72 * exp(-d * d * 2.2 - lift * 0.35);
       }
       return shade;
     }
@@ -480,7 +487,7 @@ const Graphics = (function () {
           float puddle = masks.g;
           ${options.turf
             ? `float stripe = mowing(vWorld.z);
-               float patches = vnoise(vWorld.xz * 0.09) * 0.6 + vnoise(vWorld.xz * 0.4) * 0.4;
+               float patches = masks.b;
                float luma = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
                diffuseColor.rgb = mix(vec3(0.045, 0.05, 0.018), vec3(0.075, 0.15, 0.03), patches) * (0.35 + luma * 3.2);
                diffuseColor.rgb *= 1.0 + stripe * 0.14;
@@ -491,7 +498,7 @@ const Graphics = (function () {
         .replace(
           "#include <roughnessmap_fragment>",
           `#include <roughnessmap_fragment>
-          float wetness = max(puddle, ${options.film.toFixed(2)} * (0.6 + 0.4 * vnoise(vWorld.xz * 0.12)));
+          float wetness = max(puddle, ${options.film.toFixed(2)} * (0.6 + 0.4 * masks.b));
           roughnessFactor = mix(roughnessFactor, 0.06, puddle * puddle);
           roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, wetness);`
         )
@@ -502,14 +509,18 @@ const Graphics = (function () {
         .replace(
           "#include <normal_fragment_maps>",
           `#include <normal_fragment_maps>
-          vec2 rippleA = vWorld.xz * 0.55 + vec2(uTime * 0.7, uTime * 0.45);
-          vec2 rippleB = vWorld.xz * 1.3 - vec2(uTime * 0.6, -uTime * 0.8);
-          vec2 ripple = vec2(vnoise(rippleA) + 0.5 * vnoise(rippleB),
-                             vnoise(rippleA + 31.7) + 0.5 * vnoise(rippleB + 11.3)) - 0.75;
-          vec3 flatNormal = normalize((viewMatrix * vec4(ripple.x * 0.035, 1.0, ripple.y * 0.035, 0.0)).xyz);
-          // Flatten early, otherwise half-wet edges glitter
-          normal = normalize(mix(normal, flatNormal, smoothstep(0.0, 0.3, puddle)));`
+          if (puddle > 0.0) {
+            vec2 rippleA = vWorld.xz * 0.55 + vec2(uTime * 0.7, uTime * 0.45);
+            vec2 rippleB = vWorld.xz * 1.3 - vec2(uTime * 0.6, -uTime * 0.8);
+            vec2 ripple = vec2(vnoise(rippleA) + 0.5 * vnoise(rippleB),
+                               vnoise(rippleA + 31.7) + 0.5 * vnoise(rippleB + 11.3)) - 0.75;
+            vec3 flatNormal = normalize((viewMatrix * vec4(ripple.x * 0.035, 1.0, ripple.y * 0.035, 0.0)).xyz);
+            // Flatten early, otherwise half-wet edges glitter
+            normal = normalize(mix(normal, flatNormal, smoothstep(0.0, 0.3, puddle)));
+          }`
         )
+        // The ground mirrors the scene itself instead of the picture of the sky
+        .replace("#include <lights_fragment_maps>", "")
         .replace(
           "#include <lights_fragment_end>",
           `#include <lights_fragment_end>
@@ -551,6 +562,7 @@ const Graphics = (function () {
 
     shared.reflection.value = target.texture;
 
+    this.target = target;
     this.setSize = (w, h) => target.setSize(w, h);
     this.render = function () {
       camera.updateMatrixWorld();
@@ -812,12 +824,23 @@ const Graphics = (function () {
       new THREE.PlaneBufferGeometry(1.8, 0.25).rotateY(-Math.PI / 2).translate(-0.75, 1.5, 0),
     ].map((g) => { g.deleteAttribute("uv"); return g; }));
 
-    // For the match cameras, where a person is about 10 pixels tall
+    // For the match cameras, where a person is about 10 pixels tall. Without the
+    // faces that nobody can see: below, against the seat, and those without any area.
+    const onlyVisible = (geometry) => {
+      const { normal, position } = geometry.attributes, index = Array.from(geometry.index.array), kept = [];
+      const corner = (i) => new THREE.Vector3().fromBufferAttribute(position, i);
+      for (let i = 0; i < index.length; i += 3) {
+        const face = index.slice(i, i + 3), hidden = normal.getY(face[0]) < -0.9 || normal.getX(face[0]) > 0.99;
+        if (!hidden && new THREE.Triangle(...face.map(corner)).getArea() > 1e-6) kept.push(...face);
+      }
+      geometry.setIndex(kept);
+      return geometry;
+    };
     const simplePerson = mergeGeometries([
-      tagPart(new THREE.BoxBufferGeometry(1.7, 1.5, 1.1).translate(-0.55, 1.45, 0), 2),
-      tagPart(new THREE.CylinderBufferGeometry(0.85, 0.7, 2.3, 4).rotateY(Math.PI / 4).scale(0.8, 1, 1.3).translate(0.2, 3.1, 0), 0),
-      tagPart(new THREE.SphereBufferGeometry(0.6, 4, 3).scale(0.95, 1.15, 0.95).translate(0.1, 4.85, 0), 1),
-      tagPart(new THREE.ConeBufferGeometry(0.55, 0.5, 5, 1, true).translate(0.25, 5.4, 0), 3),
+      tagPart(onlyVisible(new THREE.BoxBufferGeometry(1.7, 1.5, 1.1)).translate(-0.55, 1.45, 0), 2),
+      tagPart(new THREE.CylinderBufferGeometry(0.85, 0.7, 2.3, 4, 1, true).rotateY(Math.PI / 4).scale(0.8, 1, 1.3).translate(0.2, 3.1, 0), 0),
+      tagPart(new THREE.CylinderBufferGeometry(0.66, 0.5, 1.1, 4, 1, true).rotateY(Math.PI / 4).translate(0.1, 4.78, 0), 1),
+      tagPart(onlyVisible(new THREE.ConeBufferGeometry(0.84, 0.65, 4, 1, true).rotateY(Math.PI / 4)).translate(0.16, 5.55, 0), 3),
     ]);
 
     const dummy = new THREE.Object3D();
@@ -1084,6 +1107,7 @@ const Graphics = (function () {
 
     [turf, apron].forEach((mesh) => {
       mesh.receiveShadow = true;
+      mesh.renderOrder = 1; // after what stands on it, which saves work for hidden pixels
       wetGrounds.push(mesh);
       scene.add(mesh);
     });
@@ -1092,6 +1116,7 @@ const Graphics = (function () {
 
   // ------------------------------------------- 1. procedural instancing
 
+  let thinGrass;
   function createGrass() {
     // One clump is a handful of bent, tapered blades. From far away a blade is thinner
     // than a pixel, so fewer and wider ones with a single triangle give the same lawn.
@@ -1130,14 +1155,23 @@ const Graphics = (function () {
     const geometry = createClump(blades, 1, false);
 
     const count = SETTINGS.grassClumps;
+    let planted = 0;
     const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
     const mesh = new THREE.InstancedMesh(geometry, material, count);
-    detailed.push({ mesh, close: geometry, far: createClump(4, 2.1, true) });
+    detailed.push({ mesh, close: geometry, far: createClump(3, 2.8, true) });
     const dummy = new THREE.Object3D();
     // Jittered grid: random looking, but without bald spots
     const w = HALF_X * 2 - 3, d = HALF_Z * 2 - 3;
     const columns = Math.round(Math.sqrt((count * w) / d)), rows = Math.floor(count / columns);
-    for (let i = 0; i < count; i++) {
+    // In mixed order, so that drawing only the first part of the list thins out the
+    // whole pitch evenly
+    const order = Uint32Array.from({ length: count }, (_, i) => i);
+    for (let i = count - 1, seed = 7; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const other = Math.floor((seed / 4294967296) * (i + 1));
+      [order[i], order[other]] = [order[other], order[i]];
+    }
+    for (const i of order) {
       dummy.position.set(
         ((i % columns) + random()) * (w / columns) - w / 2,
         GROUND_Y,
@@ -1146,22 +1180,31 @@ const Graphics = (function () {
       dummy.rotation.y = random() * Math.PI * 2;
       const size = 0.75 + random() * 0.5;
       dummy.scale.set(size, size * (0.8 + random() * 0.4), size);
+      if (waterAt(dummy.position.x, dummy.position.z) > 0.62) continue; // under water
       dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setMatrixAt(planted++, dummy.matrix);
     }
+    mesh.count = planted;
+    thinGrass = (share) => {
+      mesh.count = Math.round(planted * share);
+      shared.grassWidth.value = Math.pow(share, -0.7);
+    };
 
     material.onBeforeCompile = function (shader) {
       shader.uniforms.uMasks = shared.markings;
       shader.uniforms.uTime = time;
       shader.uniforms.uPushers = shared.pushers;
+      shader.uniforms.uShade = shared.shade;
+      shader.uniforms.uWidth = shared.grassWidth;
       Object.assign(shader.uniforms, lampUniforms);
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
           `#include <common>
           ${PITCH_GLSL}
-          uniform float uTime;
-          ${LAMP_GLSL}
+          uniform float uTime, uWidth;
+          uniform sampler2D uShade;
+          uniform vec3 uLightPosition[4], uLightDirection[4], uLightColor[4];
           uniform vec3 uBeamPosition[2], uBeamDirection[2];
           // Blades are about a pixel wide, so lighting them per vertex is enough
           vec3 floodlight(int i, vec3 p, vec3 n, vec3 view) {
@@ -1169,6 +1212,7 @@ const Graphics = (function () {
             float d = length(toLight);
             toLight /= d;
             float cone = smoothstep(${Math.cos(0.98).toFixed(4)}, ${Math.cos(0.98 * 0.45).toFixed(4)}, -dot(toLight, uLightDirection[i]));
+            if (cone == 0.0) return vec3(0.0);
             float wrap = saturate(dot(n, toLight) * 0.8 + 0.2);
             float shine = pow(saturate(dot(n, normalize(toLight + view))), 24.0) * 0.45;
             return uLightColor[i] * cone * pow(d, -1.35) * (wrap + shine) * 0.3183;
@@ -1186,6 +1230,7 @@ const Graphics = (function () {
           `// Work in world space, so that wind and wheels push every blade the same way
           vec3 root = instanceMatrix[3].xyz;
           vec3 transformed = (instanceMatrix * vec4(position, 1.0)).xyz;
+          transformed.xz = root.xz + (transformed.xz - root.xz) * uWidth;
           vec4 masks = texture2D(uMasks, maskUv(root.xz));
           float stripe = mowing(root.z);
           float bendAmount = along * along;
@@ -1207,7 +1252,7 @@ const Graphics = (function () {
           // Drowned in puddles
           transformed.y = mix(transformed.y, root.y - 0.4, smoothstep(0.15, 0.6, masks.g));
 
-          float patches = vnoise(root.xz * 0.09) * 0.6 + vnoise(root.xz * 0.4) * 0.4;
+          float patches = masks.b;
           float tint = hash12(root.xz * 3.7);
           vec3 tip = mix(vec3(0.15, 0.25, 0.045), vec3(0.085, 0.235, 0.04), patches);
           tip = mix(tip, vec3(0.32, 0.28, 0.1), step(0.94, tint) * 0.7);
@@ -1218,12 +1263,12 @@ const Graphics = (function () {
           vec3 bladeNormal = normalize(mat3(instanceMatrix) * normal);
           bladeNormal = normalize(bladeNormal + vec3(stripe * 0.12, 0.0, 0.0));
           vec3 view = normalize(cameraPosition - transformed);
-          vec3 shadowPoint = root + vec3(0.0, 0.9, 0.0);
+          vec4 shade = texture2D(uShade, root.xz / vec2(${(HALF_X * 2).toFixed(1)}, ${(HALF_Z * 2).toFixed(1)}) + 0.5);
           vec3 light = vec3(0.05, 0.07, 0.11);
-          light += floodlight(0, transformed, bladeNormal, view) * lit(tShadow0, uShadowMatrix[0], shadowPoint);
-          light += floodlight(1, transformed, bladeNormal, view) * lit(tShadow1, uShadowMatrix[1], shadowPoint);
-          light += floodlight(2, transformed, bladeNormal, view) * lit(tShadow2, uShadowMatrix[2], shadowPoint);
-          light += floodlight(3, transformed, bladeNormal, view) * lit(tShadow3, uShadowMatrix[3], shadowPoint);
+          light += floodlight(0, transformed, bladeNormal, view) * shade.r;
+          light += floodlight(1, transformed, bladeNormal, view) * shade.g;
+          light += floodlight(2, transformed, bladeNormal, view) * shade.b;
+          light += floodlight(3, transformed, bladeNormal, view) * shade.a;
           for (int i = 0; i < 2; i++) {
             vec3 fromBeam = transformed - uBeamPosition[i];
             float d = length(fromBeam);
@@ -1239,7 +1284,7 @@ const Graphics = (function () {
     mesh.frustumCulled = false;
     mesh.layers.set(LAYER_MAIN_ONLY);
     scene.add(mesh);
-    stats.grassBlades = count * blades;
+    stats.grassBlades = planted * blades;
   }
 
   // ------------------------------------------------------- walls and goals
@@ -2534,7 +2579,7 @@ const Graphics = (function () {
             diffuseColor.rgb *= min(1.0, 1.4 / max(1e-4, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))));`);
         };
         sky.rotation.y = Math.PI / 4; // keeps the sun disc itself out of all four views
-        sky.renderOrder = -10;
+        sky.renderOrder = 2; // last, only where nothing else is
         sky.frustumCulled = false;
         scene.add(sky);
         scene.environment = generator.fromEquirectangular(texture).texture;
@@ -2598,10 +2643,14 @@ const Graphics = (function () {
       float d = length(toPoint);
       toPoint /= d;
       float cone = smoothstep(uConeCos, uPenumbraCos, dot(toPoint, direction));
+      if (cone == 0.0) return 0.0;
       // Mist scatters light mostly forwards (Henyey-Greenstein, g = 0.45)
       float g = 0.45;
       float phase = (1.0 - g * g) / pow(1.0 + g * g + 2.0 * g * dot(ray, toPoint) * -1.0, 1.5) * 0.0796;
       return cone * phase * pow(max(d, 5.0), -uDecay);
+    }
+    float mist(vec3 p) {
+      return exp(-p.y / 42.0) * (0.45 + 1.1 * noise3(p * 0.035 + vec3(uTime * 0.12, -uTime * 0.03, uTime * 0.07)));
     }
     void main() {
       float depth = texture2D(tDepth, vUv).x;
@@ -2626,13 +2675,17 @@ const Graphics = (function () {
       vec3 sum = vec3(0.0);
       for (int s = 0; s < STEPS; s++) {
         vec3 p = uCamera + ray * (start + (float(s) + jitter) * stepSize);
-        float mist = exp(-p.y / 42.0) * (0.45 + 1.1 * noise3(p * 0.035 + vec3(uTime * 0.12, -uTime * 0.03, uTime * 0.07)));
         vec3 light = vec3(0.0);
-        light += uLightColor[0] * beam(0, p, ray, uLightPosition[0], uLightDirection[0]) * lit(tShadow0, uShadowMatrix[0], p);
-        light += uLightColor[1] * beam(1, p, ray, uLightPosition[1], uLightDirection[1]) * lit(tShadow1, uShadowMatrix[1], p);
-        light += uLightColor[2] * beam(2, p, ray, uLightPosition[2], uLightDirection[2]) * lit(tShadow2, uShadowMatrix[2], p);
-        light += uLightColor[3] * beam(3, p, ray, uLightPosition[3], uLightDirection[3]) * lit(tShadow3, uShadowMatrix[3], p);
-        sum += light * mist * stepSize;
+        float glow;
+        glow = beam(0, p, ray, uLightPosition[0], uLightDirection[0]);
+        if (glow > 0.0) light += uLightColor[0] * glow * lit(tShadow0, uShadowMatrix[0], p);
+        glow = beam(1, p, ray, uLightPosition[1], uLightDirection[1]);
+        if (glow > 0.0) light += uLightColor[1] * glow * lit(tShadow1, uShadowMatrix[1], p);
+        glow = beam(2, p, ray, uLightPosition[2], uLightDirection[2]);
+        if (glow > 0.0) light += uLightColor[2] * glow * lit(tShadow2, uShadowMatrix[2], p);
+        glow = beam(3, p, ray, uLightPosition[3], uLightDirection[3]);
+        if (glow > 0.0) light += uLightColor[3] * glow * lit(tShadow3, uShadowMatrix[3], p);
+        if (light.r > 0.0) sum += light * mist(p) * stepSize;
       }
       gl_FragColor = vec4(sum * uDensity, 1.0);
     }`;
@@ -2648,18 +2701,73 @@ const Graphics = (function () {
       gl_FragColor = vec4(c, 1.0);
     }`;
 
-  const COMBINE_FRAGMENT = `
+  // 4. Bloom: the bright parts of the picture, blurred at five sizes. The offsets lie
+  //    between two pixels, so that every sample reads both of them at once.
+
+  // Reads all 4 x 4 pixels it stands for (in pairs), so that a glint does not flicker
+  // as it moves. Brighter samples weigh less: a lamp is bright all over and keeps its
+  // glow, but a tiny glint or a thin bright edge does not outshine everything else.
+  const BRIGHT_FRAGMENT = `
     varying vec2 vUv;
     uniform sampler2D tScene, tBeams;
+    uniform vec2 uTexel;
+    vec4 glow(vec2 offset, vec3 beams) {
+      vec3 color = clamp(texture2D(tScene, vUv + offset * uTexel).rgb + beams, 0.0, 60.0);
+      float luma = dot(color, vec3(0.299, 0.587, 0.114));
+      color *= smoothstep(${SETTINGS.bloom.threshold.toFixed(2)}, ${(SETTINGS.bloom.threshold + 0.01).toFixed(2)}, luma);
+      return vec4(color, 1.0) / (1.0 + luma);
+    }
     void main() {
-      vec3 color = texture2D(tScene, vUv).rgb + texture2D(tBeams, vUv).rgb;
-      gl_FragColor = vec4(clamp(color, 0.0, 60.0), 1.0);
+      vec3 beams = texture2D(tBeams, vUv).rgb;
+      vec4 sum = glow(vec2(-1.0, -1.0), beams) + glow(vec2(1.0, -1.0), beams)
+               + glow(vec2(-1.0, 1.0), beams) + glow(vec2(1.0, 1.0), beams);
+      gl_FragColor = vec4(sum.rgb / sum.a, 1.0);
     }`;
 
-  // 6. HDR image in, finished sRGB image out
+  // Looks down on the pitch, at the height of the grass
+  const SHADE_FRAGMENT = `
+    ${LAMP_GLSL}
+    varying vec2 vUv;
+    void main() {
+      vec3 p = vec3((vUv.x - 0.5) * ${(HALF_X * 2).toFixed(1)}, ${(GROUND_Y + 0.9).toFixed(1)}, (vUv.y - 0.5) * ${(HALF_Z * 2).toFixed(1)});
+      gl_FragColor = vec4(lit(tShadow0, uShadowMatrix[0], p), lit(tShadow1, uShadowMatrix[1], p),
+                          lit(tShadow2, uShadowMatrix[2], p), lit(tShadow3, uShadowMatrix[3], p));
+    }`;
+
+  function bloomBlurFragment(radius) {
+    const weights = Array.from({ length: radius }, (_, i) => Math.exp((-0.5 * i * i) / (radius * radius)));
+    const sum = weights.reduce((a, b) => a + 2 * b, -weights[0]);
+    const lines = [`vec3 c = texture2D(tInput, vUv).rgb * ${(weights[0] / sum).toFixed(6)};`];
+    for (let i = 1; i < radius; i += 2) {
+      const near = weights[i], far = weights[i + 1] || 0, offset = (i + far / (near + far)).toFixed(4);
+      lines.push(`c += (texture2D(tInput, vUv + uStep * ${offset}).rgb + texture2D(tInput, vUv - uStep * ${offset}).rgb) * ${((near + far) / sum).toFixed(6)};`);
+    }
+    return `
+      varying vec2 vUv;
+      uniform sampler2D tInput;
+      uniform vec2 uStep;
+      void main() {
+        ${lines.join("\n        ")}
+        gl_FragColor = vec4(c, 1.0);
+      }`;
+  }
+  const BLOOM_SIZES = [3, 5, 7, 9, 11]; // blur radius of each size, in its own pixels
+  const BLOOM_SUM_FRAGMENT = `
+    varying vec2 vUv;
+    uniform sampler2D ${BLOOM_SIZES.map((_, i) => "tBlur" + i).join(", ")};
+    void main() {
+      vec3 sum = ${BLOOM_SIZES.map((_, i) => {
+        const weight = 1 - i * 0.2, { radius, strength } = SETTINGS.bloom;
+        return `texture2D(tBlur${i}, vUv).rgb * ${((weight + (1.2 - 2 * weight) * radius) * strength).toFixed(4)}`;
+      }).join(" + ")};
+      gl_FragColor = vec4(sum, 1.0);
+    }`;
+
+  // 6. Puts the scene, the beams and the bloom together and turns them into a finished
+  //    sRGB image, all in one go
   const GRADE_FRAGMENT = `
     varying vec2 vUv;
-    uniform sampler2D tInput;
+    uniform sampler2D tScene, tBeams, tBloom;
     uniform float uExposure, uContrast, uSaturation, uVignette, uGrain, uTime, uAspect;
     uniform vec3 uLift, uGamma, uGain, uShadowTint, uHighlightTint;
 
@@ -2676,7 +2784,8 @@ const Graphics = (function () {
       return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
     }
     void main() {
-      vec3 color = texture2D(tInput, vUv).rgb * uExposure;
+      vec3 color = clamp(texture2D(tScene, vUv).rgb + texture2D(tBeams, vUv).rgb, 0.0, 60.0);
+      color = (color + texture2D(tBloom, vUv).rgb) * uExposure;
       vec2 centred = (vUv - 0.5) * vec2(mix(1.0, uAspect, 0.35), 1.0);
       color *= mix(1.0, smoothstep(0.95, 0.25, length(centred)), uVignette);
 
@@ -2692,6 +2801,29 @@ const Graphics = (function () {
       gl_FragColor = vec4(clamp(color + grain * uGrain, 0.0, 1.0), 1.0);
     }`;
 
+  // Gives a render target colours of 4 instead of 8 bytes per pixel, which is as good to
+  // the eye and much less to move around. three.js r120 has no name for this format, so
+  // the storage is replaced here. To be called after every change of the size.
+  function packColors(target) {
+    const gl = renderer.getContext(), { properties, state } = renderer;
+    if (!renderer.capabilities.isWebGL2 || !gl.getExtension("EXT_color_buffer_float")) return;
+    target.depthBuffer = true;
+    renderer.setRenderTarget(target); // creates the storage
+    const { width, height, samples } = target, buffer = properties.get(target).__webglColorRenderbuffer;
+    state.bindTexture(gl.TEXTURE_2D, properties.get(target.texture).__webglTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R11F_G11F_B10F, width, height, 0, gl.RGB, gl.HALF_FLOAT, null);
+    if (target.texture.generateMipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+    if (buffer) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, Math.min(samples, gl.getParameter(gl.MAX_SAMPLES)), gl.R11F_G11F_B10F, width, height);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      // Nobody reads the depth afterwards, so three.js does not have to copy it
+      target.depthBuffer = false;
+    }
+    state.bindTexture(gl.TEXTURE_2D, null);
+    renderer.setRenderTarget(null);
+  }
+
   function Pipeline() {
     const hdr = {
       type: THREE.HalfFloatType, format: THREE.RGBAFormat,
@@ -2699,13 +2831,16 @@ const Graphics = (function () {
     };
     const flat = Object.assign({}, hdr, { depthBuffer: false });
     const isWebGL2 = renderer.capabilities.isWebGL2;
-    const sceneTarget = new (isWebGL2 ? THREE.WebGLMultisampleRenderTarget : THREE.WebGLRenderTarget)(4, 4, hdr);
-    if (isWebGL2) sceneTarget.samples = 2; // FXAA smooths what is left
+    // Two samples per pixel give smooth edges (FXAA does the rest). A slow computer
+    // draws into the plain target instead. Only the one in use takes up memory.
+    const plainTarget = new THREE.WebGLRenderTarget(4, 4, hdr);
+    const smoothTarget = isWebGL2 ? new THREE.WebGLMultisampleRenderTarget(4, 4, hdr) : plainTarget;
+    if (isWebGL2) smoothTarget.samples = 2;
+    let sceneTarget = smoothTarget;
     const depthTarget = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     depthTarget.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
     const beamsA = new THREE.WebGLRenderTarget(4, 4, flat);
     const beamsB = new THREE.WebGLRenderTarget(4, 4, flat);
-    const combined = new THREE.WebGLRenderTarget(4, 4, flat);
     const graded = new THREE.WebGLRenderTarget(4, 4, {
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
     });
@@ -2722,20 +2857,44 @@ const Graphics = (function () {
       uDensity: { value: 0.05 },
       uTime: time,
     }), { STEPS: SETTINGS.volumetricSteps });
-    const blur = fullscreenPass(BLUR_FRAGMENT, { tInput: { value: null }, uStep: { value: new THREE.Vector2() } });
-    const combine = fullscreenPass(COMBINE_FRAGMENT, {
-      tScene: { value: sceneTarget.texture }, tBeams: { value: beamsA.texture },
+    // Every blade of grass would have to search four big shadow maps. One small map
+    // of the pitch gives the same answer, and it only changes with the shadows.
+    const shade = fullscreenPass(SHADE_FRAGMENT, lampUniforms);
+    const shadeTarget = new THREE.WebGLRenderTarget(HALF_X * 3, HALF_Z * 3, {
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, stencilBuffer: false,
     });
+    shared.shade.value = shadeTarget.texture;
+    const blur = fullscreenPass(BLUR_FRAGMENT, { tInput: { value: null }, uStep: { value: new THREE.Vector2() } });
 
-    // 4. Bloom. The stock pass uses 8 bit buffers, which would clip HDR lamps.
-    const bloom = new THREE.UnrealBloomPass(
-      new THREE.Vector2(256, 256), SETTINGS.bloom.strength, SETTINGS.bloom.radius, SETTINGS.bloom.threshold
+    const bright = fullscreenPass(BRIGHT_FRAGMENT, {
+      tScene: { value: sceneTarget.texture }, tBeams: { value: beamsA.texture }, uTexel: { value: new THREE.Vector2() },
+    });
+    const brightTarget = new THREE.WebGLRenderTarget(4, 4, flat), bloomTarget = new THREE.WebGLRenderTarget(4, 4, flat);
+    const bloomLevels = BLOOM_SIZES.map((radius) => ({
+      a: new THREE.WebGLRenderTarget(4, 4, flat),
+      b: new THREE.WebGLRenderTarget(4, 4, flat),
+      pass: fullscreenPass(bloomBlurFragment(radius), { tInput: { value: null }, uStep: { value: new THREE.Vector2() } }),
+    }));
+    const bloomSum = fullscreenPass(
+      BLOOM_SUM_FRAGMENT, Object.fromEntries(bloomLevels.map(({ b }, i) => ["tBlur" + i, { value: b.texture }]))
     );
-    [bloom.renderTargetBright, ...bloom.renderTargetsHorizontal, ...bloom.renderTargetsVertical]
-      .forEach((target) => (target.texture.type = THREE.HalfFloatType));
+    function renderBloom() {
+      bright.render(brightTarget);
+      let input = brightTarget;
+      bloomLevels.forEach(({ a, b, pass: { uniforms, render } }) => {
+        uniforms.tInput.value = input.texture;
+        uniforms.uStep.value.set(1 / a.width, 0);
+        render(a);
+        uniforms.tInput.value = a.texture;
+        uniforms.uStep.value.set(0, 1 / a.height);
+        render(b);
+        input = b;
+      });
+      bloomSum.render(bloomTarget);
+    }
 
     const grade = fullscreenPass(GRADE_FRAGMENT, {
-      tInput: { value: combined.texture },
+      tScene: { value: sceneTarget.texture }, tBeams: { value: beamsA.texture }, tBloom: { value: bloomTarget.texture },
       uExposure: { value: SETTINGS.exposure },
       uLift: { value: new THREE.Vector3(0.0, 0.004, 0.012) },
       uGamma: { value: new THREE.Vector3(1.0, 1.0, 1.02) },
@@ -2753,28 +2912,37 @@ const Graphics = (function () {
       THREE.FXAAShader.fragmentShader, THREE.UniformsUtils.clone(THREE.FXAAShader.uniforms)
     );
     antialias.uniforms.tDiffuse.value = graded.texture;
-    this.grade = grade.uniforms;
-    this.volumetric = volumetric.uniforms;
-    this.bloom = bloom;
 
-    this.setSize = function () {
+    this.setSize = function (light) {
+      const other = light ? smoothTarget : plainTarget;
+      sceneTarget = light ? plainTarget : smoothTarget;
+      if (other !== sceneTarget) other.dispose();
+      [bright, grade].forEach(({ uniforms }) => (uniforms.tScene.value = sceneTarget.texture));
       const size = renderer.getDrawingBufferSize(new THREE.Vector2());
       const w = size.x, h = size.y, hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
       const bw = Math.ceil(w / 4), bh = Math.ceil(h / 4);
-      [sceneTarget, combined, graded].forEach((target) => target.setSize(w, h));
-      [depthTarget, beamsA, beamsB].forEach((target) => target.setSize(bw, bh));
+      [sceneTarget, graded].forEach((target) => target.setSize(w, h));
+      [depthTarget, beamsA, beamsB, brightTarget, bloomTarget].forEach((target) => target.setSize(bw, bh));
       reflection.setSize(hw, hh);
-      bloom.setSize(hw, hh); // the pass halves this again
+      [sceneTarget, reflection.target].forEach(packColors);
+      bloomLevels.forEach(({ a, b }, i) => {
+        [a, b].forEach((target) => target.setSize(Math.max(1, Math.round(bw / 2 ** i)), Math.max(1, Math.round(bh / 2 ** i))));
+      });
       antialias.uniforms.resolution.value.set(1 / w, 1 / h);
+      bright.uniforms.uTexel.value.set(1 / w, 1 / h);
       grade.uniforms.uAspect.value = w / h;
       flashScale.value = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
     };
 
     this.render = function () {
-      // Two of the four lamps per frame, in the first render
-      renderer.shadowMap.needsUpdate = true;
-      lamps.forEach(({ shadow }, i) => (shadow.needsUpdate = !shadow.map || i % 2 === stats.frames % 2));
-      reflection.render();
+      // The shadows and the reflection take turns. A reflection from the frame before
+      // still fits, because the ground remembers where its picture was taken from.
+      const first = lamps.some(({ shadow }) => !shadow.map), turn = stats.frames % 2 === 0;
+      if (first || turn) {
+        renderer.shadowMap.needsUpdate = true;
+        lamps.forEach(({ shadow }) => (shadow.needsUpdate = true));
+      }
+      if (first || !turn) reflection.render();
 
       const background = scene.overrideMaterial;
       scene.overrideMaterial = depthMaterial;
@@ -2783,6 +2951,10 @@ const Graphics = (function () {
       renderer.clear();
       renderer.render(scene, camera);
       scene.overrideMaterial = background;
+      if (first || turn) {
+        lamps.forEach((lamp, i) => (lampUniforms["tShadow" + i].value = lamp.shadow.map.texture));
+        shade.render(shadeTarget);
+      }
 
       camera.layers.enable(LAYER_MAIN_ONLY);
       renderer.setRenderTarget(sceneTarget);
@@ -2791,7 +2963,6 @@ const Graphics = (function () {
       stats.triangles = renderer.info.render.triangles;
 
       const u = volumetric.uniforms;
-      lamps.forEach((lamp, i) => (lampUniforms["tShadow" + i].value = lamp.shadow.map.texture));
       u.uInverseViewProjection.value
         .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
         .getInverse(u.uInverseViewProjection.value);
@@ -2804,8 +2975,7 @@ const Graphics = (function () {
         blur.uniforms.uStep.value.set(0, (i + 1) / beamsA.height);
         blur.render(beamsA);
       }
-      combine.render(combined);
-      bloom.render(renderer, null, combined, 0, false);
+      renderBloom();
       grade.render(graded);
       antialias.render(null);
     };
@@ -2813,48 +2983,68 @@ const Graphics = (function () {
 
   // ---------------------------------------------------------- frame control
 
-  const stats = { frames: 0, fps: 0, resolutionScale: 1 };
+  // Used from top to bottom when the computer cannot keep up. "Light" steps draw less
+  // grass and leave the edges to FXAA, which helps where fewer pixels alone do not.
+  const STEPS = [
+    { resolution: 1 },
+    { resolution: 0.88 },
+    { resolution: 0.88, light: true, grass: 0.6 },
+    { resolution: 0.77, light: true, grass: 0.6 },
+    { resolution: 0.68, light: true, grass: 0.45 },
+    { resolution: 0.6, light: true, grass: 0.45 },
+  ];
+  const stats = { frames: 0, fps: 0, step: 0 };
   let lastFrame = 0, slowTime = 0, slowFrames = 0;
 
   function resize() {
+    const { resolution, light } = STEPS[stats.step];
     camera.aspect = window.innerWidth / window.innerHeight;
     // Narrow windows get a wider lens, so that the whole pitch stays in view
     const half = Math.tan((35 * Math.PI) / 360) * Math.max(1, 1.5 / camera.aspect);
     camera.fov = Math.min(100, (Math.atan(half) * 360) / Math.PI);
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, SETTINGS.maxPixelRatio) * stats.resolutionScale);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, SETTINGS.maxPixelRatio) * resolution);
     renderer.setSize(window.innerWidth, window.innerHeight);
-    pipeline.setSize();
+    pipeline.setSize(light);
   }
 
-  // Lowers the resolution step by step when the computer cannot keep up, and
-  // raises it again once there is room, for example after another program closes
-  const MIN_SCALE = 0.6, STEP = 0.88;
+  function setStep(step) {
+    stats.step = Math.max(0, Math.min(STEPS.length - 1, step));
+    thinGrass(STEPS[stats.step].grass || 1);
+    resize();
+  }
+
+  // Goes down step by step when the computer cannot keep up, and up again once
+  // there is room, for example after another program closes
   let smoothTime = 0, patience = 8000, raisedAt = 0;
-  function adaptResolution(now) {
+  let fullFps = 0, noGain = 0; // at full detail, and how often the lowest step was no faster
+  function adaptQuality(now) {
     const delta = now - lastFrame;
     lastFrame = now;
     if (delta > 250 || stats.frames < 90) return; // loading, or a background tab
     slowTime += delta;
-    if (++slowFrames < 45) return;
+    if (++slowFrames < 45 && slowTime < 1500) return;
     const elapsed = slowTime;
     stats.fps = Math.round((1000 * slowFrames) / slowTime);
     slowTime = slowFrames = 0;
-    if (QUALITY !== "auto") return;
+    if (QUALITY === "high" || noGain >= 3) return;
 
-    const scale = stats.resolutionScale;
     smoothTime = stats.fps >= 58 ? smoothTime + elapsed : 0;
-    if (stats.fps < 54 && scale > MIN_SCALE) {
-      // A higher resolution that did not last: wait longer before the next try
+    if (stats.fps < 54 && stats.step < STEPS.length - 1) {
+      // A better picture that did not last: wait longer before the next try
       if (raisedAt && now - raisedAt < 10000) patience = Math.min(120000, patience * 2);
       raisedAt = 0;
-      stats.resolutionScale = Math.max(MIN_SCALE, scale * STEP);
-      resize();
-    } else if (smoothTime > patience && scale < 1) {
+      if (stats.step === 0) fullFps = stats.fps;
+      setStep(stats.step + (stats.fps < 35 ? 2 : 1));
+    } else if (stats.fps < 54) {
+      // Less detail did not help at all: the browser itself holds the frame rate down,
+      // for example to save the battery. Then the full picture costs nothing.
+      noGain = stats.fps < fullFps * 1.1 ? noGain + 1 : 0;
+      if (noGain >= 3) setStep(0);
+    } else if (smoothTime > patience && stats.step > 0) {
       smoothTime = 0;
       raisedAt = now;
-      stats.resolutionScale = Math.min(1, scale / STEP);
-      resize();
+      setStep(stats.step - 1);
     }
   }
 
@@ -2878,6 +3068,7 @@ const Graphics = (function () {
     warnGoals,
     setDark,
     get pipeline() { return pipeline; },
+    setStep,
 
     createRenderer() {
       speedUpLighting();
@@ -2927,7 +3118,7 @@ const Graphics = (function () {
       pipeline.render();
       if (warmUp) warmUp();
       stats.frames++;
-      adaptResolution(now);
+      adaptQuality(now);
     },
   };
 })();

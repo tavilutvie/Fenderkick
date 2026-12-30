@@ -464,7 +464,7 @@ const UI = (function () {
 
   const loadedQuality = Settings.get("quality");
   const QUALITY_HINT = {
-    auto: "Lowers the resolution when the game gets slow.",
+    auto: "Lowers the detail when the game gets slow.",
     high: "Always full sharpness. Needs a fast computer.",
     low: "Less grass and a smaller crowd, for slower computers.",
   };

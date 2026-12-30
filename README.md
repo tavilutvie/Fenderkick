@@ -6,7 +6,7 @@ Built with [three.js](https://threejs.org) and [Physijs](https://github.com/chan
 
 ## Play
 
-There is nothing to install or build, but the game has to come from a web server. It also needs an internet connection, because three.js is loaded from a CDN.
+There is nothing to install or build, but the game has to come from a web server.
 
 ```sh
 python3 -m http.server 8000

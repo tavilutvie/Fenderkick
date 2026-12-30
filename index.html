@@ -9,6 +9,23 @@
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&family=Saira:wght@400;500;600&display=swap" />
         <link rel="stylesheet" href="style.css" />
+        <!-- Start these downloads now, not when the scripts get to them -->
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/leafy_grass_diff.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/leafy_grass_nor.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/leafy_grass_arm.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/asphalt_02_diff.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/asphalt_02_nor.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/asphalt_02_arm.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/concrete_wall_008_diff.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/concrete_wall_008_nor.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/concrete_wall_008_arm.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/oak_wood_planks_diff.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/oak_wood_planks_nor.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/oak_wood_planks_arm.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/blue_metal_plate_diff.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/blue_metal_plate_nor.webp" />
+        <link rel="preload" as="image" type="image/webp" crossorigin="anonymous" href="images/pbr/blue_metal_plate_arm.webp" />
+        <link rel="preload" as="fetch" crossorigin="anonymous" href="images/pbr/belfast_sunset_puresky.hdr" />
         <title>Fenderkick – Car football for two</title>
     </head>
     <body>
@@ -266,14 +283,10 @@
         <script src="bot.js"></script>
         <script src="sound.js"></script>
         <script src="ui.js"></script>
-        <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r120/three.js"></script>
+        <script src="libs/three.min.js"></script>
         <script type="text/javascript" src="./libs/physi.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/loaders/RGBELoader.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/CopyShader.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/FXAAShader.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/postprocessing/EffectComposer.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+        <script src="libs/RGBELoader.js"></script>
+        <script src="libs/FXAAShader.js"></script>
         <script src="graphics.js"></script>
         <script src="classes.js"></script>
         <script src="match.js"></script>
