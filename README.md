@@ -1,6 +1,6 @@
 # Fenderkick
 
-Car football for two players on one keyboard, in the browser. Push the ball into the other player's goal, use the glass walls to pass around their car, and be the first to reach the goal limit.
+Car football in the browser, for two players or for one against the bot. Push the ball into the other player's goal, use the glass walls to pass around their car, and be the first to reach the goal limit.
 
 Built with [three.js](https://threejs.org) and [Physijs](https://github.com/chandlerprall/Physijs). It started as a final project for a computer graphics course.
 
@@ -21,7 +21,25 @@ Then open <http://localhost:8000>.
 | Forward / back | `W` / `S` | `I` / `K` |
 | Left / right | `A` / `D` | `J` / `L` |
 
-`1`–`4` change the camera, `Esc` pauses, `M` mutes and `F` toggles full screen. The menus work with the mouse or with the arrow keys and `Enter`.
+`1`–`4` change the camera, `Esc` pauses, `M` mutes and `F` toggles full screen. The menus work with the mouse, with the arrow keys and `Enter`, or with a gamepad.
+
+### Gamepad
+
+Choose Gamepad for either player under New match, then press a button on it so that the browser notices it. If both players use one, the first gamepad belongs to player 1.
+
+| | |
+|---|---|
+| Steer | Left stick or d-pad |
+| Forward | Right trigger or `A` |
+| Back | Left trigger, `B` or `X` |
+| Next camera | `Y` |
+| Pause | `Start` |
+
+The names are those of an Xbox gamepad. A joystick without triggers can also drive with the stick alone.
+
+### Bot
+
+Choose Bot for player 2 to play alone, at an easy, normal or hard level. It drives its car with the same controls as a player, and power-ups work on it too.
 
 ## Cars
 
@@ -75,6 +93,8 @@ They can be switched off when setting up a match.
 | `classes.js` | Physics of the cars, the ball and the arena |
 | `arena.js` | Size of the pitch, walls, goals and floodlights |
 | `powerups.js` | The power-up bubbles and what they do |
+| `bot.js` | The computer opponent |
+| `gamepad.js` | Gamepads and joysticks |
 | `garage.js` | Car types and colour themes |
 | `graphics.js` | Models, stadium, lighting, reflections and post-processing |
 | `ui.js`, `style.css` | Menus and in-game display |

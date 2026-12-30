@@ -145,7 +145,7 @@ class gameController {
       : { KeyI: "up", KeyJ: "left", KeyK: "down", KeyL: "right" };
     const typing = (ev) => ev.target.type === "text";
     document.addEventListener("keydown", (ev) => {
-      if (!keys[ev.code] || ev.repeat || ev.metaKey || ev.ctrlKey || typing(ev)) return;
+      if (!keys[ev.code] || ev.repeat || ev.metaKey || ev.ctrlKey || typing(ev) || robot.isBot) return;
       robot.held.add(keys[ev.code]);
       robot.applyInput();
     });
@@ -166,6 +166,9 @@ class robotWrapper {
     this.carId = carId; // a key of CARS, see garage.js
     this.robotObj = {};
     this.held = new Set(); // directions whose key is down
+    this.stick = { drive: 0, steer: 0 }; // of a gamepad or the bot, from -1 to 1
+    this.throttle = 0; // what keys and stick add up to
+    this.isBot = false; // the bot's car does not listen to the keyboard
     this.inputEnabled = false;
     this.frozen = false; // see powerups.js
     this.turbo = false;
@@ -220,16 +223,25 @@ class robotWrapper {
     this.inputEnabled = enabled;
     this.applyInput();
   }
+  // Position of the stick; only a real change goes to the physics engine
+  setStick({ drive, steer }) {
+    const step = (value) => Math.round(value * 20) / 20;
+    if (step(drive) === this.stick.drive && step(steer) === this.stick.steer) return;
+    this.stick = { drive: step(drive), steer: step(steer) };
+    this.applyInput();
+  }
   applyInput() {
     const { drive } = CARS[this.carId];
     const canDrive = this.inputEnabled && !this.frozen;
-    const pressed = (direction) => (canDrive && this.held.has(direction) ? 1 : 0);
+    const pressed = (direction) => (this.held.has(direction) ? 1 : 0);
+    const both = (keys, stick) => (canDrive ? THREE.MathUtils.clamp(keys + stick, -1, 1) : 0);
     const boost = this.turbo ? TURBO.speed : 1;
-    const forward = pressed("up") - pressed("down");
-    if (forward > 0) this.drive(drive.forwardSpeed * boost);
-    else if (forward < 0) this.drive(-drive.reverseSpeed * boost);
+    const forward = both(pressed("up") - pressed("down"), this.stick.drive);
+    this.throttle = forward;
+    if (forward > 0) this.drive(drive.forwardSpeed * boost * forward);
+    else if (forward < 0) this.drive(drive.reverseSpeed * boost * forward);
     else this.brake();
-    this.steer((pressed("left") - pressed("right")) * (this.crossed ? -1 : 1));
+    this.steer(both(pressed("left") - pressed("right"), this.stick.steer) * (this.crossed ? -1 : 1));
   }
   setCrossed(on) {
     this.crossed = on;
@@ -259,12 +271,12 @@ class robotWrapper {
   }
   // Extra push of the turbo. The tyres alone could not use more power.
   pushForward() {
-    const direction = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
+    const direction = Math.sign(this.throttle);
     const { body } = this.robotObj, forward = this.forward();
     const limit = CARS[this.carId].drive.forwardSpeed * 2 * TURBO.speed;
-    if (!direction || !this.inputEnabled || this.frozen || body.position.y > this.rideHeight + 3) return;
+    if (!direction || body.position.y > this.rideHeight + 3) return;
     if (body._physijs.linearVelocity.dot(forward) * direction > limit) return;
-    body.applyCentralImpulse(forward.multiplyScalar(direction * TURBO.push * (CARS[this.carId].mass + 3200) * this.massFactor));
+    body.applyCentralImpulse(forward.multiplyScalar(this.throttle * TURBO.push * (CARS[this.carId].mass + 3200) * this.massFactor));
   }
   // Turns the rear wheels at the given speed; negative is backwards
   drive(speed) {
@@ -282,20 +294,24 @@ class robotWrapper {
       constraint.enableAngularMotor(2);
     });
   }
-  // direction: 1 = left, -1 = right, 0 = hold the front wheels straight
+  // direction: 1 = left, -1 = right, 0 = hold the front wheels straight, or in between
   steer(direction) {
     const { maxSteer, steerSpeed, steerForce } = CARS[this.carId].drive;
-    const limit = direction === 0 ? 0 : maxSteer;
+    // The wheels settle where the ground pushes back as hard as the motor, so a
+    // stick that is half way needs half the strength
+    const limit = Math.abs(direction) * maxSteer;
     [this.robotObj.wheel_fl_constraint, this.robotObj.wheel_fr_constraint].forEach((constraint) => {
-      constraint.configureAngularMotor(1, -limit, limit, direction * steerSpeed, steerForce * this.massFactor * this.size);
+      constraint.configureAngularMotor(1, -limit, limit, Math.sign(direction) * steerSpeed, steerForce * this.massFactor * this.size * Math.abs(direction));
       if (direction === 0) constraint.disableAngularMotor(1);
       else constraint.enableAngularMotor(1);
     });
   }
-  // True once the car has been on its side or roof for 2 seconds
+  // True once the car has been on its side or roof for 2 seconds, or has hung over the
+  // edge of the floor in a goal, with its wheels in the air
   isStuckOverturned() {
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.robotObj.body.quaternion);
-    if (up.y > 0.4) this.overturnedSince = null;
+    const hanging = this.robotObj.body.position.y < this.rideHeight - 1;
+    if (up.y > 0.4 && !hanging) this.overturnedSince = null;
     else if (!this.overturnedSince) this.overturnedSince = performance.now();
     return Boolean(this.overturnedSince) && performance.now() - this.overturnedSince > 2000;
   }

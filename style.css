@@ -239,9 +239,12 @@ legend,
     display: flex;
     flex-wrap: wrap;
 }
-.segmented legend {
+.segmented legend:not(.visually-hidden) {
     float: left;
     width: 100%;
+}
+.segmented label:last-child span {
+    margin-right: 0;
 }
 .segmented label {
     flex: 1;
@@ -278,6 +281,19 @@ legend,
     z-index: 1;
     outline: 3px solid var(--flood);
     outline-offset: 3px;
+}
+/* Browsers show the focus only after a key press, so not for a gamepad */
+.gamepad .button:focus {
+    outline: 3px solid var(--flood);
+    outline-offset: 3px;
+}
+.gamepad .segmented input:focus + span,
+.gamepad .cars input:focus + span,
+.gamepad .paints input:focus + span {
+    position: relative;
+    z-index: 1;
+    outline: 3px solid var(--flood);
+    outline-offset: 2px;
 }
 .slider {
     display: grid;
@@ -345,6 +361,21 @@ legend,
     display: grid;
     grid-template-columns: 1fr 1.25fr 0.8fr;
     gap: 1rem;
+}
+
+/* Who controls a car */
+.segmented.small span {
+    padding: 0.25rem 0.4rem;
+    font-size: 1.1rem;
+}
+/* As high as the row with the levels of the bot, so that both players line up */
+.control-hint {
+    display: grid;
+    align-items: center;
+    min-height: 2.07rem;
+}
+.control-hint.missing {
+    color: var(--text);
 }
 
 /* Car and colour choice */
@@ -460,6 +491,14 @@ legend,
 .keys kbd {
     font-size: 1.15rem;
     border-color: var(--team);
+}
+.keys.plain {
+    display: flex;
+    justify-content: center;
+    gap: 0.35rem 0.8rem;
+}
+.keys.plain div {
+    min-width: 0;
 }
 .key-list {
     display: grid;
@@ -895,6 +934,9 @@ canvas.confetti {
     }
 }
 @media (max-width: 480px) {
+    .hud-hint {
+        display: none;
+    }
     .player {
         padding: 0.8rem 0.6rem;
     }
@@ -912,7 +954,33 @@ canvas.confetti {
         font-size: 5rem;
     }
 }
-@media (max-height: 640px) {
+/* Keeps the kick-off button in view on laptops */
+@media (max-height: 860px) {
+    .screen[data-screen="setup"] {
+        padding-top: 1.2rem;
+        padding-bottom: 1.2rem;
+        gap: 0.9rem;
+    }
+    .screen[data-screen="setup"] form {
+        gap: 0.9rem;
+    }
+}
+@media (max-height: 860px) and (min-width: 640px) {
+    .cars {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .cars label > span {
+        grid-template-columns: 100%;
+        padding-inline: 0.15rem;
+        font-size: 1rem;
+        text-align: center;
+    }
+    .cars svg {
+        width: 100%;
+        height: 1.5rem;
+    }
+}
+@media (max-height: 700px) {
     :root {
         font-size: 13px;
     }

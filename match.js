@@ -20,6 +20,7 @@ class CameraDirector {
   // number: 1 - 4, the views at x+, z-, x- and z+
   setView(number) {
     this.orbiting = false;
+    this.view = number;
     const angle = -(number - 1) * (Math.PI / 2);
     const turn = Math.PI * 2;
     // Take the short way round
@@ -147,10 +148,15 @@ class Match {
     document.addEventListener("keydown", (event) => {
       const number = "1234".indexOf(event.key) + 1;
       if (!number || event.repeat || UI.isOpen() || !this.inMatch()) return;
-      this.director.setView(number);
-      UI.toast("Camera " + number);
+      this.changeView(number);
     });
     window.addEventListener("blur", () => this.pause());
+    window.addEventListener("gamepadconnected", () => UI.gamepadsChanged("Gamepad connected"));
+    window.addEventListener("gamepaddisconnected", () => {
+      const missing = [0, 1].some((i) => Settings.get("controls")[i] === "gamepad" && !Gamepads.isConnected(i));
+      if (missing) this.pause();
+      UI.gamepadsChanged("Gamepad disconnected");
+    });
     document.addEventListener("visibilitychange", () => document.hidden && this.pause());
   }
 
@@ -208,7 +214,7 @@ class Match {
   // Gives both players the car and colours they chose
   applyLooks() {
     const looks = [0, 1].map(playerLook);
-    this.names = looks.map(({ paint }, i) => Settings.get("names")[i] || paint.name);
+    this.names = looks.map(({ paint }, i) => Settings.get("names")[i] || (isBot(i) ? "Bot" : paint.name));
     this.robots.forEach((robot, i) => robot.changeCar(looks[i].carId));
     Graphics.setPaints(looks.map(({ paint }) => paint));
     Graphics.setBoards(this.names, Settings.get("goals"));
@@ -234,6 +240,11 @@ class Match {
     this.goalsToWin = Settings.get("goals");
     this.timeLimit = Settings.get("minutes") * 60;
     this.usePowers = Settings.get("powers");
+    this.bot = isBot(1) ? new Bot(1, this.robots, this.powers, Settings.get("botLevel")) : null;
+    this.robots.forEach((robot, i) => {
+      robot.isBot = isBot(i);
+      robot.held.clear();
+    });
     this.reset();
     this.setPhysicsPaused(false);
     this.director.setView(Settings.get("view"));
@@ -248,6 +259,7 @@ class Match {
 
   kickoff() {
     this.resetPositions();
+    if (this.bot) this.bot.reset();
     this.lastTouch = null;
     UI.banner(null);
     this.setState("kickoff");
@@ -356,7 +368,26 @@ class Match {
     return false;
   }
 
+  // Gamepads and the bot; the keyboard goes straight to the cars
+  readControls(dt) {
+    Gamepads.actions(performance.now()).forEach((action) => {
+      if (UI.isOpen() || this.state === "loading") UI.gamepad(action);
+      else if (action === "pause") this.pause();
+      else if (action === "camera" && this.inMatch()) this.changeView((this.director.view % 4) + 1);
+    });
+    if (UI.isOpen()) return;
+    this.robots.forEach((robot, i) => {
+      if (!robot.isBot) robot.setStick(Gamepads.read(i));
+      else robot.setStick(this.state === "playing" ? this.bot.tick(dt) : { drive: 0, steer: 0 });
+    });
+  }
+  changeView(number) {
+    this.director.setView(number);
+    UI.toast("Camera " + number);
+  }
+
   tick(dt) {
+    this.readControls(dt);
     this.director.tick(dt);
     this.stateTime += dt;
 

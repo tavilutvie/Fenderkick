@@ -5,6 +5,7 @@
  *   same name in graphics.js is drawn to fit them. The front of a car is its -x side.
  * grip: friction of the tyres; more grip means tighter turns at speed.
  * drive: speeds are wheel speeds in radians per second (wheel radius is 2).
+ *   turnCircle: measured radius of the tightest turn, for the bot.
  * rating: what the match setup shows, from 1 to 5.
  */
 const CARS = {
@@ -17,7 +18,7 @@ const CARS = {
     cabin: { size: [10, 8, 10], x: 0 },
     towBar: true,
     grip: 0.6,
-    drive: { forwardSpeed: 34, reverseSpeed: 24, force: 24000, brakeForce: 6000, maxSteer: Math.PI / 4, steerSpeed: 3.5, steerForce: 400 },
+    drive: { forwardSpeed: 34, reverseSpeed: 24, force: 24000, brakeForce: 6000, maxSteer: Math.PI / 4, steerSpeed: 3.5, steerForce: 400, turnCircle: 55 },
     icon: "M4 19v-5l3-2h9l3-6h19l3 6h12l5 3v5z M26 6l2-3h4l2 3z",
   },
   racer: {
@@ -28,7 +29,7 @@ const CARS = {
     body: [16, 3, 10],
     cabin: { size: [8, 2.4, 7], x: 1.4 },
     grip: 0.55,
-    drive: { forwardSpeed: 41, reverseSpeed: 26, force: 26000, brakeForce: 6000, maxSteer: Math.PI / 5, steerSpeed: 3, steerForce: 400 },
+    drive: { forwardSpeed: 41, reverseSpeed: 26, force: 26000, brakeForce: 6000, maxSteer: Math.PI / 5, steerSpeed: 3, steerForce: 400, turnCircle: 48 },
     icon: "M4 19v-5l2-5H3V7h9v2H9l1 3 9-1 6-4h9l9 5 14 4 3 3z",
   },
   truck: {
@@ -39,7 +40,7 @@ const CARS = {
     body: [16, 5, 10],
     cabin: { size: [6.4, 5, 9], x: -1.6 },
     grip: 0.55,
-    drive: { forwardSpeed: 29, reverseSpeed: 22, force: 38000, brakeForce: 9000, maxSteer: Math.PI / 4.6, steerSpeed: 3, steerForce: 600 },
+    drive: { forwardSpeed: 29, reverseSpeed: 22, force: 38000, brakeForce: 9000, maxSteer: Math.PI / 4.6, steerSpeed: 3, steerForce: 600, turnCircle: 62 },
     icon: "M3 19V9h23V1h14l5 8h13l2 3v7z",
   },
   buggy: {
@@ -50,7 +51,7 @@ const CARS = {
     body: [12.5, 3.4, 9],
     cabin: { size: [7, 4.6, 7], x: 0.6 },
     grip: 0.9,
-    drive: { forwardSpeed: 35, reverseSpeed: 28, force: 9000, brakeForce: 6000, maxSteer: Math.PI / 3.4, steerSpeed: 5.5, steerForce: 500 },
+    drive: { forwardSpeed: 35, reverseSpeed: 28, force: 9000, brakeForce: 6000, maxSteer: Math.PI / 3.4, steerSpeed: 5.5, steerForce: 500, turnCircle: 21 },
     icon: "M8 19l-1-7h8l6-10h14l9 10 12 3 1 4z M19 12h20l-6-7H23z",
   },
 };
@@ -68,6 +69,9 @@ const PAINTS = {
   purple: { name: "Purple", color: "#8d4dff", text: "#bb9aff", solid: "#7338dd", ink: "#ffffff", trim: "#f0c04a", glow: [0x3414ff, 2.4] },
   pink: { name: "Pink", color: "#ff4f9d", text: "#ff8dbf", solid: "#fb5fa4", ink: "#0a0e18", trim: "#f2efe6", glow: [0xff0a38, 3.8] },
 };
+
+// Only player 2 can be the computer
+const isBot = (player) => player === 1 && Settings.get("controls")[1] === "bot";
 
 // The saved choice of a player (0 or 1); damaged or old settings fall back to the defaults
 function playerLook(player) {

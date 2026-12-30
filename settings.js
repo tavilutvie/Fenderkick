@@ -8,6 +8,8 @@ const Settings = (function () {
     names: ["", ""],
     cars: ["rover", "rover"], // see garage.js
     paints: ["yellow", "red"],
+    controls: ["keyboard", "keyboard"], // keyboard, gamepad; bot for player 2 only
+    botLevel: "normal", // easy, normal, hard, see bot.js
     goals: 5,
     minutes: 0, // 0 = no time limit
     powers: true, // power-up bubbles

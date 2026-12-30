@@ -63,14 +63,14 @@
         <!-- MAIN MENU -->
         <section class="screen side" data-screen="menu" aria-label="Main menu" hidden>
             <h1 class="game-title" aria-label="Fenderkick">Fender<br />kick</h1>
-            <p class="lead">Car football for two. One ball, one keyboard.</p>
+            <p class="lead">Car football for two players, or for one against the bot.</p>
             <nav class="menu">
                 <button type="button" data-action="setup" data-autofocus>Play</button>
                 <button type="button" data-action="help">How to play</button>
                 <button type="button" data-action="settings">Settings</button>
                 <button type="button" data-action="fullscreen" data-fullscreen-label>Full screen</button>
             </nav>
-            <p class="warning" id="keyboard-warning" hidden>This game needs a keyboard, and it looks like you are on a touch device.</p>
+            <p class="warning" id="keyboard-warning" hidden>This game needs a keyboard or a gamepad, and it looks like you are on a touch device.</p>
             <p class="footnote"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Enter</kbd> select</p>
         </section>
 
@@ -137,10 +137,11 @@
                 <div><dt><kbd>M</kbd></dt><dd>Sound on or off</dd></div>
                 <div><dt><kbd>F</kbd></dt><dd>Full screen</dd></div>
             </dl>
+            <p class="hint"><strong>Gamepad</strong> Steer with the left stick, right trigger or A to drive, left trigger or B to reverse, Y for the next camera, Start to pause. Choose it under New match.</p>
             <ul class="tips">
                 <li>Drive through a bubble to use the power-up inside.</li>
                 <li>The ball rebounds off the walls, so use them to pass around the other car.</li>
-                <li>Stuck on your roof? The car resets itself after 2 seconds.</li>
+                <li>Stuck on your roof or in a goal? The car resets itself after 2 seconds.</li>
                 <li>If time runs out on a draw, the next goal wins.</li>
             </ul>
             <div class="row">
@@ -237,6 +238,8 @@
         <script src="arena.js"></script>
         <script src="garage.js"></script>
         <script src="powerups.js"></script>
+        <script src="gamepad.js"></script>
+        <script src="bot.js"></script>
         <script src="sound.js"></script>
         <script src="ui.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r120/three.js"></script>

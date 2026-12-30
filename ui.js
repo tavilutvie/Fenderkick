@@ -96,6 +96,36 @@ const UI = (function () {
     button.addEventListener("pointerenter", () => button.focus({ preventScroll: true }))
   );
 
+  // The same with a gamepad: up and down walk, left and right change, A selects, B goes back
+  function gamepad(action) {
+    const screen = screens[stack[stack.length - 1]];
+    if (!screen || !$("loading").classList.contains("done")) return;
+    Sound.unlock();
+    document.documentElement.classList.add("gamepad"); // shows the focus, see style.css
+    const focus = document.activeElement;
+    if (action === "up" || action === "down") moveFocus(action === "down" ? 1 : -1);
+    else if (action === "left" || action === "right") {
+      const step = action === "right" ? 1 : -1;
+      if (focus.type === "radio") {
+        const group = [...screen.querySelectorAll(`input[name="${focus.name}"]`)];
+        group[(group.indexOf(focus) + step + group.length) % group.length].focus();
+        document.activeElement.click();
+      } else if (focus.type === "range") {
+        if (step > 0) focus.stepUp();
+        else focus.stepDown();
+        focus.dispatchEvent(new Event("input", { bubbles: true }));
+      } else if (focus.tagName === "BUTTON") moveFocus(step);
+    } else if (action === "select") {
+      if (focus.tagName === "BUTTON") focus.click();
+      else moveFocus(1);
+    } else if (action === "back") back();
+    else if (action === "pause") {
+      if (stack[0] === "pause" && stack.length === 1) handlers.resume();
+      else if (stack[0] === "setup") handlers.start();
+    }
+  }
+  document.addEventListener("pointermove", () => document.documentElement.classList.remove("gamepad"));
+
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -198,8 +228,22 @@ const UI = (function () {
     return group;
   }
 
+  const CONTROLS = { keyboard: { name: "Keyboard" }, gamepad: { name: "Gamepad" }, bot: { name: "Bot" } };
+  const addName = (option, span) => span.append(option.name);
+
   document.querySelectorAll("[data-player]").forEach((panel) => {
     const player = panel.dataset.player;
+    const { bot, ...human } = CONTROLS;
+    panel.append(radioGroup("segmented small", "Controls", "control-" + player, player === "1" ? CONTROLS : human, addName));
+    const hint = document.createElement("p");
+    hint.id = "control-hint-" + player;
+    hint.className = "control-hint";
+    panel.append(hint);
+    if (player === "1") {
+      const levels = radioGroup("segmented small", "Strength of the bot", "level", BOT_LEVELS, addName);
+      levels.id = "bot-levels";
+      panel.append(levels);
+    }
     const info = document.createElement("div");
     info.className = "car-info";
     info.id = "car-info-" + player;
@@ -225,7 +269,7 @@ const UI = (function () {
       const { car, carId, paint, paintId } = playerLook(player);
       setupForm.elements["car-" + player].value = carId;
       setupForm.elements["paint-" + player].value = paintId;
-      $("name-" + player).placeholder = paint.name;
+      $("name-" + player).placeholder = isBot(player) ? "Bot" : paint.name;
       $("help-goal-" + player).textContent = `Defends the ${paint.name.toLowerCase()} goal`;
 
       const text = document.createElement("p"), ratings = document.createElement("dl");
@@ -250,6 +294,23 @@ const UI = (function () {
     if (paints[1 - player] === id) paints[1 - player] = paints[player];
     paints[player] = id;
     Settings.set("paints", paints);
+  }
+
+  // The chosen controls, with what a player has to know about them
+  function showControls() {
+    [0, 1].forEach((player) => {
+      const control = Settings.get("controls")[player], keys = KEYS[player].join(" ");
+      setupForm.elements["control-" + player].value = control;
+      const hint = $("control-hint-" + player);
+      hint.hidden = control === "bot";
+      if (control === "keyboard") hint.textContent = `Drive with ${keys}`;
+      else if (Gamepads.isConnected(player)) hint.textContent = "Connected and ready";
+      else if (player === 1 && Gamepads.count() === 1) hint.textContent = `Connect a second gamepad, or use ${keys}`;
+      else hint.textContent = `Press a button on it, or use ${keys}`;
+      hint.classList.toggle("missing", control === "gamepad" && !Gamepads.isConnected(player));
+    });
+    setupForm.elements.level.value = Settings.get("botLevel");
+    $("bot-levels").hidden = !isBot(1);
   }
 
   // The player whose panel is in use, so that the camera can show that car
@@ -282,6 +343,7 @@ const UI = (function () {
     setupForm.elements.goals.value = Settings.get("goals");
     setupForm.elements.minutes.value = Settings.get("minutes");
     setupForm.elements.powers.value = Settings.get("powers") ? "on" : "off";
+    showControls();
     applyLooks();
     describeSetup();
   }
@@ -292,6 +354,12 @@ const UI = (function () {
       cars[player] = event.target.value;
       Settings.set("cars", cars);
     } else if (kind === "paint") choosePaint(Number(player), event.target.value);
+    else if (kind === "control") {
+      const controls = Settings.get("controls").slice();
+      controls[player] = event.target.value;
+      Settings.set("controls", controls);
+      showControls();
+    } else if (kind === "level") Settings.set("botLevel", event.target.value);
     if (player) {
       Sound.select();
       handlers.looks(); // recolours the 3D scene and calls applyLooks()
@@ -421,8 +489,25 @@ const UI = (function () {
   }
   $("loading-retry").addEventListener("click", () => location.reload());
 
+  // What the card at kickoff shows for a player
+  function controlCard(player) {
+    if (isBot(player)) return [`${BOT_LEVELS[Settings.get("botLevel")].name} level`];
+    if (!Gamepads.isConnected(player)) return keyDiagram(player);
+    return [["Stick", "Steer"], ["RT", "Drive"], ["LT", "Reverse"]].map(([key, label]) => {
+      const cell = document.createElement("div"), cap = document.createElement("kbd");
+      cap.textContent = key;
+      cell.append(cap, label);
+      return cell;
+    });
+  }
+
   return {
     show,
+    gamepad,
+    gamepadsChanged(text) {
+      toast(text);
+      if (stack[stack.length - 1] === "setup") showControls();
+    },
     open,
     confirm,
     toast,
@@ -458,8 +543,8 @@ const UI = (function () {
         const title = document.createElement("strong");
         title.textContent = name;
         const keys = document.createElement("div");
-        keys.className = "keys";
-        keys.append(...keyDiagram(i));
+        keys.className = isBot(i) || Gamepads.isConnected(i) ? "keys plain" : "keys";
+        keys.append(...controlCard(i));
         $("kickoff-keys-" + i).replaceChildren(title, keys);
       });
       $("hud-target").textContent = target;
