@@ -76,6 +76,24 @@ class CameraDirector {
         swing = 0;
         height = 150;
         radius = 360;
+      } else if (showcase === "ball") {
+        swing = 0.35 * Math.sin(this.orbitTime * 0.4);
+        height = 13;
+        radius = 38;
+        target.set(0, 5, 0);
+      } else if (showcase === "party") {
+        // From the pitch towards the goal at z-
+        swing = Math.PI / 2;
+        height = 46;
+        radius = 200;
+        target.set(0, 40, -ARENA.halfZ);
+      } else if (typeof showcase === "string") {
+        // The trail of one car, seen from behind
+        const side = showcase === "trail-0" ? 1 : -1;
+        swing = side * (0.55 + 0.2 * Math.sin(this.orbitTime * 0.35));
+        height = 30;
+        radius = 78;
+        target.set(0, 2, side * (ARENA.spawnZ + 16));
       } else if (showcase !== null) {
         // Close to one car, seen from its front corner
         const side = showcase === 0 ? 1 : -1;
@@ -141,6 +159,7 @@ class Match {
       quit: () =>
         UI.confirm("Quit the match?", "The current score will be lost.", "Quit", () => this.toMenu()),
       looks: () => this.applyLooks(),
+      party: (player) => Graphics.celebrate(player, -1),
       view: (number) => this.inMatch() && this.director.setView(number),
       inMatch: () => this.inMatch(),
     });
@@ -216,7 +235,8 @@ class Match {
     const looks = [0, 1].map(playerLook);
     this.names = looks.map(({ paint }, i) => Settings.get("names")[i] || (isBot(i) ? "Bot" : paint.name));
     this.robots.forEach((robot, i) => robot.changeCar(looks[i].carId));
-    Graphics.setPaints(looks.map(({ paint }) => paint));
+    Graphics.setLooks(looks);
+    Graphics.setBall(Shop.chosen("ball", 0));
     Graphics.setBoards(this.names, Settings.get("goals"));
     UI.applyLooks();
   }
@@ -309,7 +329,7 @@ class Match {
         : `${this.names[team]} scores after ${UI.formatTime(this.clock)}`,
       team
     );
-    Graphics.celebrate(team);
+    Graphics.celebrate(team, this.powers.goalSide(conceded));
     Sound.goal();
   }
 
@@ -325,6 +345,8 @@ class Match {
     this.setState("result");
     UI.showHud(false);
     UI.banner(null);
+    const reward = Shop.reward({ goals: this.goals, winner, botLevel: this.bot ? Settings.get("botLevel") : null });
+    Sound.credits(false);
     const [first, second] = this.stats;
     // One unit in the scene is about 25 cm
     const kmh = (speed) => Math.round(speed * 0.25 * 3.6);
@@ -334,6 +356,7 @@ class Match {
       names: this.names,
       score: this.score,
       goals: this.goals,
+      reward,
       stats: [
         ["Ball touches", first.touches, second.touches, ""],
         ["Hardest shot", kmh(first.hardestShot), kmh(second.hardestShot), " km/h"],

@@ -110,6 +110,12 @@ const Sound = (function () {
       const notes = hostile ? [1320, 990, 660] : [523, 659, 784, 1047];
       notes.forEach((note, i) => setTimeout(() => tone("triangle", note, note * 0.995, 0.13, 0.16), 60 + i * 65));
     },
+    // Two bright coins, higher for a purchase than for a reward
+    credits(bought) {
+      if (!ready()) return;
+      const notes = bought ? [1319, 1976] : [988, 1319];
+      notes.forEach((note, i) => setTimeout(() => tone("square", note, note, 0.06, i ? 0.4 : 0.09), i * 85));
+    },
     powerShot() {
       if (!ready()) return;
       tone("sawtooth", 420, 50, 0.3, 0.4);

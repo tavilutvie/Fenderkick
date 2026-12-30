@@ -68,6 +68,10 @@ const PAINTS = {
   green: { name: "Green", color: "#2fc552", text: "#62de80", solid: "#35bd55", ink: "#0a0e18", trim: "#15161a", glow: [0x06ff22, 2.2] },
   purple: { name: "Purple", color: "#8d4dff", text: "#bb9aff", solid: "#7338dd", ink: "#ffffff", trim: "#f0c04a", glow: [0x3414ff, 2.4] },
   pink: { name: "Pink", color: "#ff4f9d", text: "#ff8dbf", solid: "#fb5fa4", ink: "#0a0e18", trim: "#f2efe6", glow: [0xff0a38, 3.8] },
+  // These are sold in the shop, see shop.js
+  turquoise: { name: "Turquoise", price: 100, color: "#0fc7bd", text: "#5fe6dd", solid: "#14bdb3", ink: "#0a0e18", trim: "#15161a", glow: [0x04ffc8, 2.2] },
+  orange: { name: "Orange", price: 100, color: "#ff7a14", text: "#ffa35c", solid: "#f57414", ink: "#0a0e18", trim: "#15161a", glow: [0xff4a02, 3.8] },
+  white: { name: "White", price: 150, color: "#eef1f5", text: "#f4f6fa", solid: "#e8ebf0", ink: "#0a0e18", trim: "#1b2a4a", glow: [0xdfe9ff, 2.4] },
 };
 
 // Only player 2 can be the computer
@@ -75,9 +79,8 @@ const isBot = (player) => player === 1 && Settings.get("controls")[1] === "bot";
 
 // The saved choice of a player (0 or 1); damaged or old settings fall back to the defaults
 function playerLook(player) {
-  const paints = Settings.get("paints");
-  const valid = PAINTS[paints[0]] && PAINTS[paints[1]] && paints[0] !== paints[1];
-  const paintId = valid ? paints[player] : ["yellow", "red"][player];
+  const paintId = Shop.chosen("paint", player);
   const carId = CARS[Settings.get("cars")[player]] ? Settings.get("cars")[player] : "rover";
-  return { carId, car: CARS[carId], paintId, paint: PAINTS[paintId] };
+  const [finish, trail, party] = ["finish", "trail", "party"].map((kind) => Shop.chosen(kind, player));
+  return { carId, car: CARS[carId], paintId, paint: PAINTS[paintId], finish, trail, party };
 }

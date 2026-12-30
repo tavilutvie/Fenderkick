@@ -999,8 +999,11 @@ const Graphics = (function () {
   }
 
   // The crowd jumps, cameras flash and the boards show the team's colour
-  function celebrate(player) {
+  // side: the goal line where its show takes place, 1 (z+) or -1. Without it only the
+  // crowd reacts.
+  function celebrate(player, side) {
     excitement.value = 1;
+    if (side) startParty(teams[player], side);
     const { solid, ink } = teams[player].paint;
     drawBoards(Array.from({ length: 6 }, () => ["GOAL!", solid, ink]));
   }
@@ -1730,15 +1733,14 @@ const Graphics = (function () {
 
   // Everything that has the colours of a player. Changing the colours of these
   // materials recolours the car, its goal and its supporters without rebuilding them.
-  const teams = [0, 1].map((player) => ({ paint: playerLook(player).paint, colors: null }));
+  const teams = [0, 1].map((player) => ({ ...playerLook(player), colors: null }));
 
   function teamColors(player) {
     const team = teams[player];
     if (!team.colors) {
       team.colors = {
         paint: new THREE.MeshPhysicalMaterial({
-          metalness: 0.35, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05,
-          normalMap: paintFlakes(), normalScale: new THREE.Vector2(0.18, 0.18),
+          clearcoat: 1, clearcoatRoughness: 0.05, normalMap: paintFlakes(),
         }),
         trim: new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 1 }),
         rim: new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.7 }),
@@ -1749,11 +1751,22 @@ const Graphics = (function () {
     return team.colors;
   }
 
+  // tint: how much of the colour is left; bare metal needs more of it
+  const FINISH_LOOKS = {
+    gloss: { metalness: 0.35, roughness: 0.38, clearcoat: 1, flakes: 0.18, tint: 0.55 },
+    matte: { metalness: 0, roughness: 0.92, clearcoat: 0.001, flakes: 0, tint: 0.5 },
+    metallic: { metalness: 0.85, roughness: 0.34, clearcoat: 1, flakes: 0.75, tint: 0.8 },
+    chrome: { metalness: 1, roughness: 0.05, clearcoat: 1, flakes: 0, tint: 0.95 },
+  };
+
   function paintTeam(player) {
-    const { paint, colors } = teams[player];
+    const { paint, colors, finish } = teams[player];
+    const { flakes, tint, ...surface } = FINISH_LOOKS[finish];
+    Object.assign(colors.paint, surface);
+    colors.paint.normalScale.setScalar(flakes);
     const color = new THREE.Color(paint.color).convertSRGBToLinear();
     const trim = new THREE.Color(paint.trim).convertSRGBToLinear();
-    colors.paint.color.copy(color).multiplyScalar(0.55);
+    colors.paint.color.copy(color).multiplyScalar(tint);
     colors.trim.color.copy(trim).multiplyScalar(0.7);
     // Dark trim still needs rims that stand out from the tyres
     colors.rim.color.copy(trim).lerp(new THREE.Color(0.55, 0.58, 0.62), 0.35);
@@ -1762,9 +1775,10 @@ const Graphics = (function () {
     paintGoals();
   }
 
-  function setPaints(paints) {
-    paints.forEach((paint, player) => {
-      teams[player].paint = paint;
+  // looks: the results of playerLook()
+  function setLooks(looks) {
+    looks.forEach((look, player) => {
+      Object.assign(teams[player], look);
       teamColors(player);
       paintTeam(player);
     });
@@ -1865,7 +1879,9 @@ const Graphics = (function () {
   // ------------------------------------------------------------------ ball
 
   // Classic 32 panel football, computed from the 12 pentagon and 20 hexagon centres
-  function createBallMaterial() {
+  let ballPanels = null;
+  function findBallPanels() {
+    if (ballPanels) return ballPanels;
     const phi = (1 + Math.sqrt(5)) / 2;
     const centres = [];
     [[0, 1, phi], [1, phi, 0], [phi, 0, 1]].forEach(([a, b, c]) => {
@@ -1903,15 +1919,39 @@ const Graphics = (function () {
         pentagon[i] = isPentagon ? 1 : 0;
       }
     }
-    const color = makeCanvas(width, height), normal = makeCanvas(width, height);
+    ballPanels = { width, height, heights, pentagon };
+    return ballPanels;
+  }
+
+  // hexagon, pentagon: colours from 0 to 255, or a function of the place on the ball
+  // (0 - 1 around it, 0 - 1 from pole to pole). seam: light from between the panels.
+  const BEACH = [[214, 52, 20], [225, 224, 218], [24, 92, 206], [225, 224, 218], [240, 168, 10], [225, 224, 218]];
+  const beach = (around, down) => BEACH[down < 0.07 || down > 0.93 ? 1 : Math.floor(around * 6) % 6];
+  const BALL_LOOKS = {
+    classic: { hexagon: [196, 196, 196], pentagon: [18, 18, 18] },
+    beach: { hexagon: beach, pentagon: beach, surface: { roughness: 0.25, clearcoat: 1 } },
+    neon: { hexagon: [44, 52, 72], pentagon: [16, 20, 32], seam: [0x12e4ff, 5] },
+    lava: { hexagon: [58, 34, 28], pentagon: [26, 14, 12], seam: [0xff3204, 9], surface: { roughness: 0.75, clearcoat: 0.1 } },
+    gold: { hexagon: [255, 196, 76], pentagon: [176, 104, 22], surface: { metalness: 1, roughness: 0.2, clearcoat: 0.6 } },
+  };
+
+  function createBallMaterial(id) {
+    const { width, height, heights, pentagon } = findBallPanels();
+    const look = BALL_LOOKS[id];
+    const color = makeCanvas(width, height), normal = makeCanvas(width, height), light = makeCanvas(width, height);
     const cc = color.getContext("2d"), nc = normal.getContext("2d");
+    const lc = light.getContext("2d"), li = lc.createImageData(width, height);
     const ci = cc.createImageData(width, height), ni = nc.createImageData(width, height);
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const i = y * width + x;
         const dirt = 0.9 + 0.1 * noise2(x * 0.05, y * 0.05);
-        const shade = (pentagon[i] ? 18 : 196) * (0.35 + 0.65 * heights[i]) * dirt;
-        ci.data.set([shade, shade, shade * 1.0, 255], i * 4);
+        const panel = pentagon[i] ? look.pentagon : look.hexagon;
+        const [r, g, b] = typeof panel === "function" ? panel(x / width, y / height) : panel;
+        const shade = (0.35 + 0.65 * heights[i]) * dirt;
+        ci.data.set([r * shade, g * shade, b * shade, 255], i * 4);
+        const gap = (1 - heights[i]) * 255;
+        li.data.set([gap, gap, gap, 255], i * 4);
         const left = heights[y * width + ((x + width - 1) % width)], right = heights[y * width + ((x + 1) % width)];
         const upper = heights[Math.max(0, y - 1) * width + x], lower = heights[Math.min(height - 1, y + 1) * width + x];
         const nx = (left - right) * 1.6, ny = (lower - upper) * 1.6;
@@ -1925,18 +1965,36 @@ const Graphics = (function () {
     map.encoding = THREE.sRGBEncoding;
     map.anisotropy = normalMap.anisotropy = 8;
     map.wrapS = normalMap.wrapS = THREE.RepeatWrapping;
-    return new THREE.MeshPhysicalMaterial({
-      map, normalMap, roughness: 0.42, metalness: 0, clearcoat: 0.55, clearcoatRoughness: 0.22,
+    const material = new THREE.MeshPhysicalMaterial({
+      map, normalMap, roughness: 0.42, metalness: 0, clearcoat: 0.55, clearcoatRoughness: 0.22, ...look.surface,
     });
+    if (look.seam) {
+      lc.putImageData(li, 0, 0);
+      material.emissiveMap = new THREE.CanvasTexture(light);
+      material.emissiveMap.wrapS = THREE.RepeatWrapping;
+      material.emissive.setHex(look.seam[0]);
+      material.emissiveIntensity = look.seam[1];
+    }
+    return material;
   }
 
   const ballVisuals = [];
-  let ballMaterial = null;
+  const ballMaterials = {}; // each one is made when it is first used
+  let ballLook = null;
+  function ballMaterial() {
+    if (!ballLook) ballLook = Shop.chosen("ball", 0);
+    if (!ballMaterials[ballLook]) ballMaterials[ballLook] = createBallMaterial(ballLook);
+    return ballMaterials[ballLook];
+  }
+  function setBall(id) {
+    if (id === ballLook) return;
+    ballLook = id;
+    ballVisuals.forEach(({ visual }) => (visual.material = ballMaterial()));
+  }
   // number: 0 for the match ball, 1 for the extra ball
   function dressBall(collider, radius, number) {
     if (!ballVisuals[number]) {
-      if (!ballMaterial) ballMaterial = createBallMaterial();
-      const visual = new THREE.Mesh(new THREE.SphereBufferGeometry(5, 64, 40), ballMaterial);
+      const visual = new THREE.Mesh(new THREE.SphereBufferGeometry(5, 64, 40), ballMaterial());
       visual.castShadow = visual.receiveShadow = true;
       ballVisuals[number] = { visual, shown: radius };
     }
@@ -2191,6 +2249,230 @@ const Graphics = (function () {
     });
   }
 
+  // ---------------------------------------------------------- trails and shows
+
+  // A ribbon of light behind each car. The newest point is the first one.
+  const TRAIL = { points: 48, seconds: 1.1, step: 1.5, width: 4.2 };
+  const TRAIL_STYLE = { neon: 0, fire: 1, rainbow: 2 };
+  const trails = [];
+  function createTrail() {
+    const count = TRAIL.points;
+    const position = new Float32Array(count * 6), age = new Float32Array(count * 2), side = new Float32Array(count * 2);
+    const index = [];
+    for (let i = 0; i < count; i++) {
+      side.set([-1, 1], i * 2);
+      if (i) index.push(i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(position, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute("age", new THREE.BufferAttribute(age, 1).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute("side", new THREE.BufferAttribute(side, 1));
+    geometry.setIndex(index);
+    const mesh = new THREE.Mesh(
+      geometry,
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: time, uStyle: { value: 0 }, uColor: { value: new THREE.Color() } },
+        vertexShader: `
+          attribute float age, side;
+          varying float vAge, vSide;
+          void main() {
+            vAge = age;
+            vSide = side;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          varying float vAge, vSide;
+          uniform float uTime, uStyle;
+          uniform vec3 uColor;
+          void main() {
+            float edge = 1.0 - abs(vSide), left = 1.0 - vAge;
+            vec3 color = uColor * (0.45 + 1.5 * smoothstep(0.55, 1.0, edge));
+            if (uStyle > 1.5) {
+              // Stripes side by side, like a real rainbow
+              float hue = (vSide * 0.5 + 0.5) * 0.78;
+              color = clamp(abs(fract(hue + vec3(0.0, 0.667, 0.333)) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+              color = color * color * 1.5;
+              edge = smoothstep(0.0, 0.16, edge) * 0.8;
+            } else if (uStyle > 0.5) {
+              float flicker = 0.7 + 0.3 * sin(vAge * 34.0 - uTime * 30.0 + sin(vSide * 6.0 + uTime * 13.0) * 2.0);
+              float heat = clamp(edge * 1.25 * left * flicker, 0.0, 1.0);
+              color = mix(vec3(1.3, 0.05, 0.0), vec3(3.2, 1.1, 0.12), heat);
+              edge *= flicker;
+            }
+            gl_FragColor = vec4(color * edge * left * left, 1.0);
+          }`,
+        blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      })
+    );
+    mesh.frustumCulled = false;
+    mesh.layers.set(LAYER_MAIN_ONLY);
+    scene.add(mesh);
+    return { mesh, points: [] };
+  }
+  function updateTrail(player, now) {
+    const visuals = carVisuals[player], style = TRAIL_STYLE[teams[player].trail];
+    if (style === undefined || !visuals) {
+      if (trails[player]) {
+        trails[player].mesh.visible = false;
+        trails[player].points = [];
+      }
+      return;
+    }
+    const trail = trails[player] || (trails[player] = createTrail());
+    const { mesh } = trail, { object } = tracked[player + 1];
+    const { uStyle, uColor } = mesh.material.uniforms, [glow, strength] = teams[player].paint.glow;
+    uStyle.value = style;
+    uColor.value.setHex(glow).multiplyScalar(strength * 0.5);
+
+    const back = new THREE.Vector3(1, 0, 0).applyQuaternion(object.quaternion).setY(0).normalize();
+    const rear = object.position.clone().addScaledVector(back, 7 * visuals.shownSize);
+    rear.y = Math.max(GROUND_Y + 1.2, object.position.y - 1.5 * visuals.shownSize);
+    let { points } = trail;
+    // In the shop the car stands still, so show what the trail would look like
+    if (UI.showcase() === "trail-" + player) {
+      points = Array.from({ length: TRAIL.points }, (_, i) => {
+        const sway = Math.sin(i * 0.16 - now * 3) * i * 0.05;
+        return { x: rear.x + back.x * i - back.z * sway, y: rear.y, z: rear.z + back.z * i + back.x * sway, born: now - (i / TRAIL.points) * TRAIL.seconds };
+      });
+      trail.points = [];
+    } else {
+      const last = points[0];
+      const moved = last ? Math.hypot(rear.x - last.x, rear.z - last.z) : Infinity;
+      if (moved > 30) points.length = 0; // back at the start, or swapped
+      if (moved > TRAIL.step) points.unshift({ x: rear.x, y: rear.y, z: rear.z, born: now });
+      while (points.length && (points.length > TRAIL.points - 1 || now - points[points.length - 1].born > TRAIL.seconds)) points.pop();
+      // The first point always sticks to the car
+      points = [{ x: rear.x, y: rear.y, z: rear.z, born: now }, ...points];
+    }
+    mesh.visible = points.length > 1;
+    if (!mesh.visible) return;
+
+    const { position, age } = mesh.geometry.attributes;
+    points.forEach((point, i) => {
+      const next = points[Math.min(points.length - 1, i + 1)], previous = points[Math.max(0, i - 1)];
+      const dx = previous.x - next.x, dz = previous.z - next.z, length = Math.hypot(dx, dz) || 1;
+      const old = Math.min(1, (now - point.born) / TRAIL.seconds);
+      const width = TRAIL.width * visuals.shownSize * (style === 1 ? 1.1 - old * 0.7 : 1);
+      const ax = (-dz / length) * width, az = (dx / length) * width;
+      position.array.set([point.x - ax, point.y, point.z - az, point.x + ax, point.y, point.z + az], i * 6);
+      age.array.set([old, old], i * 2);
+    });
+    position.needsUpdate = age.needsUpdate = true;
+    mesh.geometry.setDrawRange(0, (points.length - 1) * 6);
+  }
+  animated.push((now) => [0, 1].forEach((player) => updateTrail(player, now)));
+
+  // Goal shows. Every particle flies on its own; the graphics card works out where it
+  // is from its start, speed and age, so a show costs almost nothing.
+  const PARTY_SECONDS = 5;
+  let party = null;
+  function createParty() {
+    const count = LOW ? 500 : 1100;
+    const geometry = new THREE.BufferGeometry();
+    // start = place and birth, speed = velocity and life, look = colour and size
+    ["start", "speed", "look"].forEach((name) => geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(count * 4), 4)));
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    const points = new THREE.Points(
+      geometry,
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: time, uBorn: { value: -99 }, uDrag: { value: 1 }, uFall: { value: 10 }, uPaper: { value: 0 }, uSize: { value: 1 } },
+        vertexShader: `
+          uniform float uTime, uBorn, uDrag, uFall, uPaper, uSize;
+          attribute vec4 start, speed, look;
+          varying vec3 vColor;
+          varying float vTurn;
+          void main() {
+            float t = uTime - uBorn - start.w, life = t / speed.w;
+            float glide = (1.0 - exp(-uDrag * t)) / uDrag;
+            vec3 place = start.xyz + speed.xyz * glide;
+            // Paper soon falls at a steady speed, sparks go faster and faster
+            place.y -= uPaper > 0.5 ? uFall * (t - glide) : 0.5 * uFall * t * t;
+            float spin = start.x * 7.0 + start.w * 50.0 + speed.x;
+            place.xz += uPaper * vec2(sin(t * 2.6 + spin), cos(t * 2.1 + spin)) * 2.5 * min(1.0, t);
+            place.y = max(place.y, 1.2);
+            vTurn = t * 5.0 + spin;
+            float fade = uPaper > 0.5 ? 1.0 - smoothstep(0.8, 1.0, life) : (1.0 - life) * (1.0 - life);
+            vColor = look.rgb * fade;
+            vec4 mv = modelViewMatrix * vec4(place, 1.0);
+            gl_Position = projectionMatrix * mv;
+            gl_PointSize = max(1.5, look.w * uSize * projectionMatrix[1][1] / -mv.z);
+            if (t < 0.0 || life > 1.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+          }`,
+        fragmentShader: `
+          uniform float uPaper;
+          varying vec3 vColor;
+          varying float vTurn;
+          void main() {
+            vec2 p = gl_PointCoord - 0.5;
+            if (uPaper > 0.5) {
+              // A turning rectangle
+              float c = cos(vTurn * 0.6), s = sin(vTurn * 0.6);
+              p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+              if (abs(p.x) > 0.36 || abs(p.y) > 0.24 * abs(cos(vTurn)) + 0.03) discard;
+              gl_FragColor = vec4(vColor * (0.6 + 0.4 * abs(cos(vTurn))), 1.0);
+            } else {
+              float d = length(p) * 2.0;
+              if (d > 1.0) discard;
+              gl_FragColor = vec4(vColor * (1.0 - d) * (1.0 - d), 1.0);
+            }
+          }`,
+        transparent: true, depthWrite: false,
+      })
+    );
+    points.frustumCulled = false;
+    points.layers.set(LAYER_MAIN_ONLY);
+    points.visible = false;
+    scene.add(points);
+    animated.push((now) => (points.visible = now - points.material.uniforms.uBorn.value < PARTY_SECONDS));
+    return { points, count };
+  }
+
+  function startParty({ party: kind, paint }, side) {
+    if (kind === "crowd" || REDUCED_MOTION.matches) return;
+    if (!party) party = createParty();
+    const { points, count } = party, { uniforms } = points.material, { start, speed, look } = points.geometry.attributes;
+    const paper = kind === "confetti";
+    const team = new THREE.Color(paint.color).convertSRGBToLinear(), light = new THREE.Color(paint.glow[0]);
+    const cream = new THREE.Color(0.9, 0.85, 0.7), gold = new THREE.Color(1, 0.55, 0.12), line = side * HALF_Z;
+    const between = (low, high) => low + Math.random() * (high - low);
+    const put = (i, [x, y, z, delay], [vx, vy, vz, life], color, strength, size) => {
+      start.array.set([x, y, z, delay], i * 4);
+      speed.array.set([vx, vy, vz, life], i * 4);
+      look.array.set([color.r * strength, color.g * strength, color.b * strength, size], i * 4);
+    };
+    // Any direction, equally likely
+    const direction = () => {
+      const y = between(-1, 1), angle = between(0, Math.PI * 2), flat = Math.sqrt(1 - y * y);
+      return [flat * Math.cos(angle), y, flat * Math.sin(angle)];
+    };
+    const bursts = Array.from({ length: 7 }, (_, i) => ({
+      place: [between(-75, 75), between(62, 100), line - side * between(0, 45)], delay: i * 0.38 + between(0, 0.15), color: [light, light, gold][i % 3], power: between(42, 62),
+    }));
+    for (let i = 0; i < count; i++) {
+      if (paper) {
+        const end = i % 2 ? 1 : -1;
+        put(i, [end * (ARENA.goalHalf + 12), 4, line - side * 8, between(0, 0.5)],
+          [-end * between(8, 95), between(70, 165), -side * between(5, 90), between(3, 4.4)], [team, team, cream][i % 3], 1, between(1.6, 2.6));
+      } else if (kind === "sparks") {
+        put(i, [between(-1, 1) * ARENA.goalHalf, 2, line - side * 4, between(0, 2.6)],
+          [between(-7, 7), between(30, 62), -side * between(0, 12), between(0.9, 1.7)], gold, between(3, 9), between(1.2, 2.2));
+      } else {
+        const { place, delay, color, power } = bursts[i % 7], [x, y, z] = direction(), force = power * between(0.82, 1);
+        put(i, [...place, delay], [x * force, y * force, z * force, between(1.1, 1.9)], color, between(1.5, 4.5), between(1.8, 3));
+      }
+    }
+    [start, speed, look].forEach((attribute) => (attribute.needsUpdate = true));
+    const { blending } = points.material;
+    points.material.blending = paper ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (blending !== points.material.blending) points.material.needsUpdate = true;
+    uniforms.uPaper.value = paper ? 1 : 0;
+    uniforms.uDrag.value = paper ? 1.5 : kind === "sparks" ? 0.3 : 1.9;
+    uniforms.uFall.value = paper ? 26 : kind === "sparks" ? 48 : 9;
+    uniforms.uSize.value = renderer.getDrawingBufferSize(new THREE.Vector2()).y / 2;
+    uniforms.uBorn.value = time.value;
+    points.visible = true;
+  }
+
   // Draws every power-up effect behind the loading screen, tiny. Otherwise the
   // game would freeze for a moment when the first one appears in a match.
   let warmUp = null;
@@ -2201,6 +2483,15 @@ const Graphics = (function () {
     const shield = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
     dressBarrier(0, shield);
     group.add(shield);
+    // The trails and goal shows as well, whatever the players have chosen
+    trails[0] = createTrail();
+    party = createParty();
+    const { mesh } = trails[0], { points } = party;
+    const extras = [new THREE.Mesh(mesh.geometry, mesh.material), new THREE.Points(points.geometry, points.material)];
+    extras.forEach((object) => {
+      object.layers.set(LAYER_MAIN_ONLY);
+      group.add(object);
+    });
     group.scale.setScalar(0.001);
     group.position.y = 20;
     group.traverse((object) => (object.frustumCulled = false));
@@ -2571,7 +2862,8 @@ const Graphics = (function () {
     stats,
     dressLevel,
     setBoards,
-    setPaints,
+    setLooks,
+    setBall,
     celebrate,
     dressRobot,
     dressBall,

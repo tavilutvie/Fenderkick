@@ -84,6 +84,14 @@ Bubbles appear on the pitch during play. Drive through one to use it at once.
 
 They can be switched off when setting up a match.
 
+## Credits and shop
+
+Every finished match earns credits: 20 for playing, 10 for each goal that a player scores and 30 for a win. Against the bot, a win is worth 20, 40 or 80 credits for the easy, normal and hard level. New players start with 100.
+
+The shop sells looks only, so it gives nobody an advantage: colours, paint finishes, trails, goal shows and balls. Choose an item to see it on the pitch before you buy it. Both players share the credits and everything that was bought.
+
+Credits and purchases are saved in the browser. They do not move to another browser or computer, and clearing the site data removes them.
+
 ## Code
 
 | File | What it does |
@@ -96,6 +104,7 @@ They can be switched off when setting up a match.
 | `bot.js` | The computer opponent |
 | `gamepad.js` | Gamepads and joysticks |
 | `garage.js` | Car types and colour themes |
+| `shop.js` | Credits, and what the shop sells |
 | `graphics.js` | Models, stadium, lighting, reflections and post-processing |
 | `ui.js`, `style.css` | Menus and in-game display |
 | `sound.js` | Synthesised sound effects |

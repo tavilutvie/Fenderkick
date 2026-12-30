@@ -8,6 +8,12 @@ const Settings = (function () {
     names: ["", ""],
     cars: ["rover", "rover"], // see garage.js
     paints: ["yellow", "red"],
+    finishes: ["gloss", "gloss"], // this and the next ones: see shop.js
+    trails: ["none", "none"],
+    parties: ["crowd", "crowd"],
+    ball: "classic",
+    credits: 100, // enough for a first look around the shop
+    owned: [], // what was bought, as "kind-item"
     controls: ["keyboard", "keyboard"], // keyboard, gamepad; bot for player 2 only
     botLevel: "normal", // easy, normal, hard, see bot.js
     goals: 5,

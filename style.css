@@ -448,7 +448,7 @@ legend,
 }
 .paints {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--count, 6), minmax(0, 1fr));
     gap: 0.45rem;
 }
 .paints span {
@@ -873,6 +873,115 @@ canvas.confetti {
     color: var(--muted);
 }
 
+/* ---------- Credits and shop ---------- */
+/* A number with a coin in front of it */
+.credits::before {
+    content: "";
+    display: inline-block;
+    width: 0.72em;
+    height: 0.72em;
+    margin-right: 0.35em;
+    border: 0.13em solid #ffe08a;
+    border-radius: 50%;
+    background: #d9940f;
+}
+.credits {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.menu .credits {
+    float: right;
+    font-size: 1.3rem;
+    line-height: 2.1rem;
+}
+.shop-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.shop-head .credits {
+    font: 800 2rem/1 var(--display);
+}
+#shop-form {
+    gap: 1rem;
+}
+.goods {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+.goods.pairs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.goods label {
+    position: relative;
+    cursor: pointer;
+}
+.goods input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.goods span {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+    gap: 0.4rem 0.5rem;
+    padding: 0.5rem 0.6rem 0.4rem;
+    border: 2px solid var(--line);
+    border-radius: 0.3rem;
+    background: rgba(5, 8, 16, 0.55);
+    font: 600 1.2rem/1.15 var(--display);
+}
+.goods i {
+    grid-column: 1 / -1;
+    height: 2.6rem;
+    border-radius: 0.2rem;
+}
+.goods-ball i {
+    justify-self: center;
+    width: 2.6rem;
+    border-radius: 50%;
+}
+.goods small {
+    font-size: 1rem;
+    color: var(--muted);
+}
+.goods small.credits {
+    color: var(--text);
+}
+.goods label:hover span {
+    background: rgba(50, 62, 92, 0.8);
+}
+.goods input:checked + span {
+    border-color: var(--flood);
+    background: rgba(50, 62, 92, 0.6);
+}
+.goods input:focus-visible + span,
+.gamepad .goods input:focus + span {
+    outline: 3px solid var(--flood);
+    outline-offset: 2px;
+}
+.button:disabled {
+    border-color: var(--line);
+    color: var(--muted);
+    background: rgba(20, 28, 46, 0.8);
+    cursor: default;
+}
+.reward .credits {
+    margin-right: 0.5rem;
+    font: 600 1.5rem/1 var(--display);
+}
+.reward {
+    color: var(--muted);
+}
+.reward .credits {
+    color: var(--text);
+}
+
 /* ---------- Motion and small windows ---------- */
 @keyframes bump {
     30% { transform: scale(1.35); }
@@ -956,6 +1065,9 @@ canvas.confetti {
 }
 /* Keeps the kick-off button in view on laptops */
 @media (max-height: 860px) {
+    .goals {
+        max-height: 5.8rem;
+    }
     .screen[data-screen="setup"] {
         padding-top: 1.2rem;
         padding-bottom: 1.2rem;
@@ -987,6 +1099,12 @@ canvas.confetti {
     .screen {
         padding-top: 1.2rem;
         padding-bottom: 1.2rem;
+    }
+    .goods i {
+        height: 1.7rem;
+    }
+    .goods-ball i {
+        width: 1.7rem;
     }
     .cars svg,
     .car-info dl {

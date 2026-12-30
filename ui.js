@@ -13,6 +13,7 @@ const UI = (function () {
 
   let stack = []; // open screens; the last one is visible
   let handlers = {}; // set by match.js
+  let shopOpen = false;
 
   // ---------------------------------------------------------------- screens
 
@@ -20,6 +21,12 @@ const UI = (function () {
     const top = stack[stack.length - 1];
     Object.keys(screens).forEach((name) => (screens[name].hidden = name !== top));
     $("hud").classList.toggle("covered", Boolean(top));
+    if (shopOpen && top !== "shop") {
+      // Take off what was only tried on
+      Shop.tryOn(null);
+      handlers.looks();
+    }
+    shopOpen = top === "shop";
     if (!top) {
       // Otherwise Enter or Space would press an invisible button during the match
       if (document.activeElement) document.activeElement.blur();
@@ -27,7 +34,7 @@ const UI = (function () {
     }
     const screen = screens[top];
     screen.scrollTop = 0;
-    const target = screen.contains(screen.lastFocus) ? screen.lastFocus : screen.querySelector("[data-autofocus]");
+    const target = screen.contains(screen.lastFocus) ? screen.lastFocus : screen.querySelector("[data-autofocus], input:checked");
     target.focus({ preventScroll: true });
   }
 
@@ -64,7 +71,7 @@ const UI = (function () {
   function moveFocus(step) {
     const screen = screens[stack[stack.length - 1]];
     const items = [...screen.querySelectorAll("button, input")].filter(
-      (el) => el.offsetParent !== null && !(el.type === "radio" && !el.checked)
+      (el) => el.offsetParent !== null && !el.disabled && !(el.type === "radio" && !el.checked)
     );
     const index = items.indexOf(document.activeElement);
     const next = items[(index + step + items.length) % items.length];
@@ -107,7 +114,7 @@ const UI = (function () {
     else if (action === "left" || action === "right") {
       const step = action === "right" ? 1 : -1;
       if (focus.type === "radio") {
-        const group = [...screen.querySelectorAll(`input[name="${focus.name}"]`)];
+        const group = [...screen.querySelectorAll(`input[name="${focus.name}"]:enabled`)];
         group[(group.indexOf(focus) + step + group.length) % group.length].focus();
         document.activeElement.click();
       } else if (focus.type === "range") {
@@ -121,7 +128,7 @@ const UI = (function () {
     } else if (action === "back") back();
     else if (action === "pause") {
       if (stack[0] === "pause" && stack.length === 1) handlers.resume();
-      else if (stack[0] === "setup") handlers.start();
+      else if (stack[0] === "setup" && stack.length === 1) handlers.start();
     }
   }
   document.addEventListener("pointermove", () => document.documentElement.classList.remove("gamepad"));
@@ -136,6 +143,9 @@ const UI = (function () {
     else if (["help", "powers", "settings"].includes(action)) {
       if (action === "settings") fillSettings();
       open(action);
+    } else if (action === "shop") {
+      fillShop();
+      open("shop");
     } else if (action === "setup") {
       fillSetup();
       show("setup");
@@ -269,6 +279,10 @@ const UI = (function () {
       const { car, carId, paint, paintId } = playerLook(player);
       setupForm.elements["car-" + player].value = carId;
       setupForm.elements["paint-" + player].value = paintId;
+      // Colours that were not bought yet are only in the shop
+      const paints = [...setupForm.querySelectorAll(`[name="paint-${player}"]`)];
+      paints.forEach((input) => (input.parentElement.hidden = input.disabled = !Shop.owns("paint", input.value)));
+      paints[0].closest(".paints").style.setProperty("--count", paints.filter((input) => !input.disabled).length);
       $("name-" + player).placeholder = isBot(player) ? "Bot" : paint.name;
       $("help-goal-" + player).textContent = `Defends the ${paint.name.toLowerCase()} goal`;
 
@@ -287,13 +301,14 @@ const UI = (function () {
       root.setProperty("--team-" + player, paint.color);
       ["text", "solid", "ink"].forEach((use) => root.setProperty(`--team-${player}-${use}`, paint[use]));
     });
+    showCredits();
   }
-  // Both players can never have the same colour: taking the other one's swaps them
-  function choosePaint(player, id) {
-    const paints = [0, 1].map((i) => playerLook(i).paintId);
-    if (paints[1 - player] === id) paints[1 - player] = paints[player];
-    paints[player] = id;
-    Settings.set("paints", paints);
+  function showCredits() {
+    document.querySelectorAll("[data-credits]").forEach((el) => {
+      el.textContent = Shop.credits();
+      el.setAttribute("role", "img");
+      el.setAttribute("aria-label", Shop.credits() + " credits");
+    });
   }
 
   // The chosen controls, with what a player has to know about them
@@ -353,7 +368,7 @@ const UI = (function () {
       const cars = [0, 1].map((i) => playerLook(i).carId);
       cars[player] = event.target.value;
       Settings.set("cars", cars);
-    } else if (kind === "paint") choosePaint(Number(player), event.target.value);
+    } else if (kind === "paint") Shop.use("paint", Number(player), event.target.value);
     else if (kind === "control") {
       const controls = Settings.get("controls").slice();
       controls[player] = event.target.value;
@@ -370,6 +385,81 @@ const UI = (function () {
   setupForm.addEventListener("submit", (event) => {
     event.preventDefault();
     handlers.start();
+  });
+
+  // ------------------------------------------------------------------ shop
+
+  const shopForm = $("shop-form");
+  $("shop-kinds").append(radioGroup("segmented small", "What to buy", "shop-kind", GOODS, addName));
+  shopForm.elements["shop-kind"].value = "paint";
+  $("shop-players").append(
+    radioGroup("segmented small", "For which player", "shop-player", [{ name: "Player 1" }, { name: "Player 2" }], addName)
+  );
+  shopForm.elements["shop-player"].value = "0";
+  $("shop-hint").textContent =
+    `Finished matches earn credits: ${Shop.REWARD.match} for playing, ${Shop.REWARD.goal} for each goal, ${Shop.REWARD.win} for a win, ` +
+    `or up to ${Shop.REWARD.beatBot.hard} for beating the bot. Both players share them, and what you buy.`;
+
+  const shopChoice = () => ({
+    kind: shopForm.elements["shop-kind"].value,
+    player: Number(shopForm.elements["shop-player"].value),
+    id: shopForm.elements["shop-item"] && shopForm.elements["shop-item"].value,
+  });
+
+  // Shows the goods of the chosen kind, with the one in use selected
+  function fillShop() {
+    const { kind, player } = shopChoice(), { items, each, name } = GOODS[kind];
+    const inUse = Object.keys(items).find((id) => Shop.isUsed(kind, player, id));
+    $("shop-players").hidden = !each;
+    const group = radioGroup("goods", name, "shop-item", items, (item, span) => {
+      const picture = document.createElement("i"), price = document.createElement("small");
+      picture.style.background = item.look || item.solid;
+      span.append(picture, item.name, price);
+    });
+    group.classList.add("goods-" + kind, "team-" + player);
+    group.classList.toggle("pairs", Object.keys(items).length === 4);
+    $("shop-items").replaceChildren(group);
+    shopForm.elements["shop-item"].value = inUse;
+    describeItem();
+  }
+  function describeItem() {
+    const { kind, player, id } = shopChoice(), { items } = GOODS[kind], item = items[id];
+    shopForm.querySelectorAll('[name="shop-item"]').forEach((input) => {
+      const price = input.parentElement.querySelector("small"), owned = Shop.owns(kind, input.value);
+      price.textContent = Shop.isUsed(kind, player, input.value) ? "In use" : owned ? "Yours" : items[input.value].price;
+      price.className = owned ? "" : "credits";
+    });
+    const missing = Shop.owns(kind, id) ? 0 : item.price - Shop.credits(), used = Shop.isUsed(kind, player, id);
+    $("shop-text").textContent = kind === "paint" ? `${item.name} for the car, the goal and the supporters.` : item.text;
+    $("shop-buy").textContent = used ? "In use" : Shop.owns(kind, id) ? "Use" : missing > 0 ? `${missing} more credits needed` : `Buy for ${item.price}`;
+    $("shop-buy").disabled = used || missing > 0;
+    showCredits();
+  }
+  shopForm.addEventListener("input", (event) => {
+    Sound.select();
+    if (event.target.name === "shop-item") {
+      Shop.tryOn(shopChoice());
+      describeItem();
+    } else {
+      Shop.tryOn(null);
+      fillShop();
+    }
+    handlers.looks();
+    if (event.target.name === "shop-item" && shopChoice().kind === "party") handlers.party(shopChoice().player);
+  });
+  shopForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const { kind, player, id } = shopChoice();
+    if (Shop.owns(kind, id)) Shop.use(kind, player, id);
+    else if (Shop.buy(kind, player, id)) {
+      Sound.credits(true);
+      toast(`${GOODS[kind].items[id].name} is yours`);
+    } else return;
+    Shop.tryOn(null);
+    describeItem();
+    handlers.looks();
+    // The button is switched off now, so the focus goes back to the item
+    shopForm.querySelector('[name="shop-item"]:checked').focus();
   });
 
   const loadedQuality = Settings.get("quality");
@@ -517,8 +607,15 @@ const UI = (function () {
     fatal,
     isOpen: () => stack.length > 0,
     applyLooks,
-    // null, or what the camera should show: "both", 0 or 1
-    showcase: () => (stack[stack.length - 1] !== "setup" ? null : shownPlayer === null ? "both" : shownPlayer),
+    // null, or what the camera should show: "both" cars, car 0 or 1, "trail-0" or
+    // "trail-1", the "ball" or a goal show ("party")
+    showcase() {
+      if (shopOpen) {
+        const { kind, player } = shopChoice();
+        return kind === "trail" ? "trail-" + player : GOODS[kind].each && kind !== "party" ? player : kind;
+      }
+      return stack[stack.length - 1] !== "setup" ? null : shownPlayer === null ? "both" : shownPlayer;
+    },
     connect: (actions) => (handlers = actions),
 
     loading(fraction) {
@@ -636,6 +733,12 @@ const UI = (function () {
           return item;
         })
       );
+      const { total, parts } = result.reward;
+      $("result-credits").textContent = "+" + total;
+      $("result-credits").setAttribute("role", "img");
+      $("result-credits").setAttribute("aria-label", total + " credits earned");
+      $("result-reward").textContent = parts.map(([label, value]) => `${label} ${value}`).join(", ") + `. You have ${Shop.credits()}.`;
+      showCredits();
       show("result");
       const { paint } = playerLook(result.winner);
       confetti([paint.color, paint.text, "#fdf3df"]);

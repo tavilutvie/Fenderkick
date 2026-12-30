@@ -66,6 +66,7 @@
             <p class="lead">Car football for two players, or for one against the bot.</p>
             <nav class="menu">
                 <button type="button" data-action="setup" data-autofocus>Play</button>
+                <button type="button" data-action="shop">Shop <span class="credits" data-credits></span></button>
                 <button type="button" data-action="help">How to play</button>
                 <button type="button" data-action="settings">Settings</button>
                 <button type="button" data-action="fullscreen" data-fullscreen-label>Full screen</button>
@@ -110,8 +111,28 @@
                 <p class="hint" id="setup-summary"></p>
                 <div class="row">
                     <button type="submit" class="button primary" data-autofocus>Kick off</button>
+                    <button type="button" class="button" data-action="shop">Shop</button>
                     <button type="button" class="button" data-action="back">Back</button>
                 </div>
+            </form>
+        </section>
+
+        <!-- SHOP -->
+        <section class="screen side wide" data-screen="shop" aria-label="Shop" hidden>
+            <div class="shop-head">
+                <h2>Shop</h2>
+                <span class="credits" data-credits></span>
+            </div>
+            <form id="shop-form" autocomplete="off">
+                <div id="shop-kinds"></div>
+                <div id="shop-players"></div>
+                <div id="shop-items"></div>
+                <p id="shop-text" aria-live="polite"></p>
+                <div class="row">
+                    <button type="submit" class="button primary" id="shop-buy"></button>
+                    <button type="button" class="button" data-action="back">Back</button>
+                </div>
+                <p class="hint" id="shop-hint"></p>
             </form>
         </section>
 
@@ -221,6 +242,7 @@
                 <strong id="result-score"></strong>
                 <span class="team-1" id="result-name-1"></span>
             </div>
+            <p class="reward"><span class="credits" id="result-credits"></span> <span id="result-reward"></span></p>
             <table class="stats">
                 <caption class="visually-hidden">Match statistics</caption>
                 <tbody id="result-stats"></tbody>
@@ -230,6 +252,7 @@
             <div class="row">
                 <button type="button" class="button primary" data-action="rematch" data-autofocus>Rematch</button>
                 <button type="button" class="button" data-action="setup">Change match</button>
+                <button type="button" class="button" data-action="shop">Shop</button>
                 <button type="button" class="button" data-action="menu">Main menu</button>
             </div>
         </section>
@@ -237,6 +260,7 @@
         <script src="settings.js"></script>
         <script src="arena.js"></script>
         <script src="garage.js"></script>
+        <script src="shop.js"></script>
         <script src="powerups.js"></script>
         <script src="gamepad.js"></script>
         <script src="bot.js"></script>
