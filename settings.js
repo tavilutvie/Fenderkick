@@ -10,6 +10,7 @@ const Settings = (function () {
     paints: ["yellow", "red"],
     goals: 5,
     minutes: 0, // 0 = no time limit
+    powers: true, // power-up bubbles
   };
   try {
     Object.assign(values, JSON.parse(localStorage.getItem(KEY)));

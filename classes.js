@@ -3,6 +3,9 @@
 // gives a different result on every hit.
 const BOUNCE = { wall: 0.75, goal: 0.6, pole: 0.7 };
 
+// speed: factor on the wheel speed. push: extra speed per physics step.
+const TURBO = { speed: 1.55, push: 0.9 };
+
 // Share of its speed the ball loses per second to the grass and the air
 const BALL_DRAG = 0.2;
 
@@ -57,6 +60,12 @@ class ballWrapper {
     }
     this.recentVelocities.push(velocity);
     if (this.recentVelocities.length > 4) this.recentVelocities.shift();
+  }
+  // Sends the ball off with a new velocity, whatever it was doing
+  launch(velocity) {
+    this.ballObj.ballMesh.setLinearVelocity(velocity);
+    this.recentVelocities = [velocity.clone()];
+    this.staleReports = 2;
   }
   // Mirrors the ball's velocity on a wall, post or beam (all of them are upright boxes)
   bounce(box) {
@@ -124,6 +133,8 @@ class robotWrapper {
     this.robotObj = {};
     this.held = new Set(); // directions whose key is down
     this.inputEnabled = false;
+    this.frozen = false; // see powerups.js
+    this.turbo = false;
     this.spawn = [rbx, rby, rbz];
     this.createRobot(rbx, rby, rbz);
   }
@@ -143,12 +154,45 @@ class robotWrapper {
   }
   applyInput() {
     const { drive } = CARS[this.carId];
-    const pressed = (direction) => (this.inputEnabled && this.held.has(direction) ? 1 : 0);
+    const canDrive = this.inputEnabled && !this.frozen;
+    const pressed = (direction) => (canDrive && this.held.has(direction) ? 1 : 0);
+    const boost = this.turbo ? TURBO.speed : 1;
     const forward = pressed("up") - pressed("down");
-    if (forward > 0) this.drive(drive.forwardSpeed);
-    else if (forward < 0) this.drive(-drive.reverseSpeed);
+    if (forward > 0) this.drive(drive.forwardSpeed * boost);
+    else if (forward < 0) this.drive(-drive.reverseSpeed * boost);
     else this.brake();
     this.steer(pressed("left") - pressed("right"));
+  }
+  setTurbo(on) {
+    this.turbo = on;
+    this.applyInput();
+  }
+  // Stops the car on the spot; it cannot drive until it thaws
+  setFrozen(on) {
+    this.frozen = on;
+    if (on) this.stopMoving();
+    this.applyInput();
+    Graphics.setFrozen(this.robotNumber - 1, on);
+  }
+  stopMoving() {
+    const still = new THREE.Vector3();
+    ["body", "wheel_fl", "wheel_fr", "wheel_bl", "wheel_br"].forEach((name) => {
+      this.robotObj[name].setLinearVelocity(still);
+      this.robotObj[name].setAngularVelocity(still);
+    });
+  }
+  // Direction that the front of the car points to, along the ground
+  forward() {
+    return new THREE.Vector3(-1, 0, 0).applyQuaternion(this.robotObj.body.quaternion).setY(0).normalize();
+  }
+  // Extra push of the turbo. The tyres alone could not use more power.
+  pushForward() {
+    const direction = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
+    const { body } = this.robotObj, forward = this.forward();
+    const limit = CARS[this.carId].drive.forwardSpeed * 2 * TURBO.speed;
+    if (!direction || !this.inputEnabled || this.frozen || body.position.y > 8) return;
+    if (body._physijs.linearVelocity.dot(forward) * direction > limit) return;
+    body.applyCentralImpulse(forward.multiplyScalar(direction * TURBO.push * (CARS[this.carId].mass + 3200)));
   }
   // Turns the rear wheels at the given speed; negative is backwards
   drive(speed) {
@@ -358,7 +402,7 @@ class levelGeometry {
     );
 
     this.ground.plane = new Physijs.BoxMesh(
-      new THREE.BoxGeometry(200, 1, 200),
+      new THREE.BoxGeometry(ARENA.halfX * 2, 1, ARENA.halfZ * 2),
       this.ground_material,
       0
     );
@@ -386,167 +430,34 @@ class levelGeometry {
       0
     );
 
-    const border_height = 20;
-    const borderGeoOne = new THREE.BoxGeometry(2, border_height, 200);
-    const borderGeoTwo = new THREE.BoxGeometry(40, border_height, 2);
-    const borderGeoThree = new THREE.BoxGeometry(5, border_height + 30, 2);
-    const borderGeoFour = new THREE.BoxGeometry(160, border_height - 15, 2);
-    const borderGeoFive = new THREE.BoxGeometry(200, border_height - 15, 2);
-    const borderGeoSix = new THREE.BoxGeometry(20, border_height - 17.5, 2);
-    this.ground.east_border = new Physijs.BoxMesh(borderGeoOne, border_material, 0);
-    this.ground.east_border.position.set(99, border_height / 2 + 0.5, 0);
-    scene.add(this.ground.east_border);
-
-    this.ground.east_border_1 = new Physijs.BoxMesh(
-      borderGeoThree,
-      pole_material,
-      0
-    );
-    this.ground.east_border_1.position.set(95, border_height + 5, 75);
-    scene.add(this.ground.east_border_1);
-
-    this.ground.east_border_2 = new Physijs.BoxMesh(
-      borderGeoThree,
-      pole_material,
-      0
-    );
-    this.ground.east_border_2.position.set(95, border_height + 5, -75);
-    scene.add(this.ground.east_border_2);
-
-    this.ground.east_border_3 = new Physijs.BoxMesh(borderGeoSix, pole_material, 0);
-    this.ground.east_border_3.position.set(87.5, border_height * 2.5, 75);
-    scene.add(this.ground.east_border_3);
-
-    this.ground.east_border_4 = new Physijs.BoxMesh(borderGeoSix, pole_material, 0);
-    this.ground.east_border_4.position.set(87.5, border_height * 2.5, -75);
-    scene.add(this.ground.east_border_4);
-
-    // GROUND - BORDERS - Top
-    this.ground.west_border = new Physijs.BoxMesh(borderGeoOne, border_material, 0);
-    this.ground.west_border.position.set(-99, border_height / 2 + 0.5, 0);
-    scene.add(this.ground.west_border);
-
-    this.ground.west_border_1 = new Physijs.BoxMesh(
-      borderGeoThree,
-      pole_material,
-      0
-    );
-    this.ground.west_border_1.position.set(-95, border_height + 5, 75);
-    scene.add(this.ground.west_border_1);
-
-    this.ground.west_border_2 = new Physijs.BoxMesh(
-      borderGeoThree,
-      pole_material,
-      0
-    );
-    this.ground.west_border_2.position.set(-95, border_height + 5, -75);
-    scene.add(this.ground.west_border_2);
-
-    this.ground.west_border_3 = new Physijs.BoxMesh(borderGeoSix, pole_material, 0);
-    this.ground.west_border_3.position.set(-87.5, border_height * 2.5, 75);
-    scene.add(this.ground.west_border_3);
-
-    this.ground.west_border_4 = new Physijs.BoxMesh(borderGeoSix, pole_material, 0);
-    this.ground.west_border_4.position.set(-87.5, border_height * 2.5, -75);
-    scene.add(this.ground.west_border_4);
-
-    // GROUND - BORDERS - Right
-    this.ground.north_border_1 = new Physijs.BoxMesh(
-      borderGeoTwo,
-      border_material,
-      0
-    );
-    this.ground.north_border_1.position.set(-80, border_height / 2 + 0.5, -99);
-    scene.add(this.ground.north_border_1);
-
-    this.ground.north_border_2 = new Physijs.BoxMesh(
-      borderGeoTwo,
-      border_material,
-      0
-    );
-    this.ground.north_border_2.position.set(80, border_height / 2 + 0.5, -99);
-    scene.add(this.ground.north_border_2);
-
-    this.ground.north_border_3 = new Physijs.BoxMesh(
-      borderGeoThree,
-      goal_material,
-      0
-    );
-    this.ground.north_border_3.position.set(60, border_height + 5, -99);
-    scene.add(this.ground.north_border_3);
-
-    this.ground.north_border_4 = new Physijs.BoxMesh(
-      borderGeoThree,
-      goal_material,
-      0
-    );
-    this.ground.north_border_4.position.set(-60, border_height + 5, -99);
-    scene.add(this.ground.north_border_4);
-
-    this.ground.north_border_5 = new Physijs.BoxMesh(
-      borderGeoFour,
-      goal_material,
-      0
-    );
-    this.ground.north_border_5.position.set(0, border_height + 20, -99);
-    scene.add(this.ground.north_border_5);
-
-    this.ground.north_border_6 = new Physijs.BoxMesh(
-      borderGeoFive,
-      goal_material,
-      0
-    );
-    this.ground.north_border_6.position.set(0, border_height + 30, -99);
-    scene.add(this.ground.north_border_6);
-
-    // GROUND - BORDERS - Left
-    this.ground.south_border_1 = new Physijs.BoxMesh(
-      borderGeoTwo,
-      border_material,
-      0
-    );
-    this.ground.south_border_1.position.set(-80, border_height / 2 + 0.5, 99);
-    scene.add(this.ground.south_border_1);
-
-    this.ground.south_border_2 = new Physijs.BoxMesh(
-      borderGeoTwo,
-      border_material,
-      0
-    );
-    this.ground.south_border_2.position.set(80, border_height / 2 + 0.5, 99);
-    scene.add(this.ground.south_border_2);
-
-    this.ground.south_border_3 = new Physijs.BoxMesh(
-      borderGeoThree,
-      goal_material,
-      0
-    );
-    this.ground.south_border_3.position.set(60, border_height + 5, 99);
-    scene.add(this.ground.south_border_3);
-
-    this.ground.south_border_4 = new Physijs.BoxMesh(
-      borderGeoThree,
-      goal_material,
-      0
-    );
-    this.ground.south_border_4.position.set(-60, border_height + 5, 99);
-    scene.add(this.ground.south_border_4);
-
-    this.ground.south_border_5 = new Physijs.BoxMesh(
-      borderGeoFour,
-      goal_material,
-      0
-    );
-    this.ground.south_border_5.position.set(0, border_height + 20, 99);
-    scene.add(this.ground.south_border_5);
-
-    this.ground.south_border_6 = new Physijs.BoxMesh(
-      borderGeoFive,
-      goal_material,
-      0
-    );
-    this.ground.south_border_6.position.set(0, border_height + 30, 99);
-    scene.add(this.ground.south_border_6);
+    const { halfX, halfZ, goalHalf, wallHeight, poleX, poleZ, poleHeight } = ARENA;
+    // The part of a name before the number tells Graphics.dressLevel() what to build
+    const add = (name, size, position, material) => {
+      const mesh = new Physijs.BoxMesh(new THREE.BoxGeometry(...size), material, 0);
+      mesh.position.set(...position);
+      scene.add(mesh);
+      this.ground[name] = mesh;
+    };
+    const wallY = wallHeight / 2 + 0.5;
+    [["east", 1], ["west", -1]].forEach(([name, side]) => {
+      // Side wall, two floodlight poles and the arms that hold the lamps
+      add(name + "_border", [2, wallHeight, halfZ * 2], [side * (halfX - 1), wallY, 0], border_material);
+      [poleZ, -poleZ].forEach((z, i) => {
+        add(`${name}_border_${i + 1}`, [5, poleHeight, 2], [side * poleX, poleHeight / 2, z], pole_material);
+        add(`${name}_border_${i + 3}`, [20, 2.5, 2], [side * (poleX - 7.5), poleHeight, z], pole_material);
+      });
+    });
+    [["north", -1], ["south", 1]].forEach(([name, side]) => {
+      // Walls beside the goal, then posts and beams
+      const z = side * (halfZ - 1), width = halfX - goalHalf;
+      [-1, 1].forEach((end, i) => {
+        const x = end * (goalHalf + width / 2);
+        add(`${name}_border_${i + 1}`, [width, wallHeight, 2], [x, wallY, z], border_material);
+        add(`${name}_border_${i + 3}`, [5, 50, 2], [end * goalHalf, 25, z], goal_material);
+      });
+      add(name + "_border_5", [goalHalf * 2 + 40, 5, 2], [0, 40, z], goal_material);
+      add(name + "_border_6", [goalHalf * 2 + 80, 5, 2], [0, 50, z], goal_material);
+    });
 
     Object.values(this.ground).forEach((mesh) => {
       if (mesh.material === border_material) mesh.bounce = BOUNCE.wall;

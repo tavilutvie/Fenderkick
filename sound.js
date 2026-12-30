@@ -103,6 +103,18 @@ const Sound = (function () {
       tone("sawtooth", 233, 231, 0.12, 1.1);
       tone("sawtooth", 311, 309, 0.1, 1.1);
     },
+    // Bubble pop, then a few notes; freeze goes down, the others go up
+    powerUp(power) {
+      if (!ready()) return;
+      tone("sine", 900, 260, 0.2, 0.07);
+      const notes = power === "freeze" ? [1320, 990, 660] : [523, 659, 784, 1047];
+      notes.forEach((note, i) => setTimeout(() => tone("triangle", note, note * 0.995, 0.13, 0.16), 60 + i * 65));
+    },
+    powerShot() {
+      if (!ready()) return;
+      tone("sawtooth", 420, 50, 0.3, 0.4);
+      playNoise(envelope(0.7, 0.004, 0.45), 500, 0.6).stop(context.currentTime + 0.5);
+    },
     // How loud the crowd is in the background, 0 - 1
     crowd(level) {
       if (crowd) crowd.gain.setTargetAtTime(level * 0.22, context.currentTime, 0.6);

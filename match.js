@@ -5,11 +5,13 @@
 
 // Camera positions on a circle around the pitch
 class CameraDirector {
-  constructor(camera) {
+  // getPlay: returns the positions that should stay in view during a match
+  constructor(camera, getPlay) {
     this.camera = camera;
+    this.getPlay = getPlay;
     this.angle = this.targetAngle = 0;
-    this.height = 150;
-    this.radius = 362;
+    this.height = 205;
+    this.radius = 480;
     this.offset = 0;
     this.target = new THREE.Vector3(); // the point in the middle of the picture
     this.orbiting = true;
@@ -26,38 +28,70 @@ class CameraDirector {
   orbit() {
     this.orbiting = true;
   }
+  // Aims at the middle of the play and moves back until the ball and both cars fit in
+  follow(target) {
+    const points = this.getPlay();
+    const low = points[0].clone(), high = points[0].clone();
+    points.forEach((p) => low.min(p) && high.max(p));
+    target.copy(low).add(high).multiplyScalar(0.5);
+    target.set(
+      THREE.MathUtils.clamp(target.x * 0.7, -50, 50),
+      0,
+      THREE.MathUtils.clamp(target.z * 0.7, -80, 80)
+    );
+    // 30 degrees above the horizon
+    const rise = 0.5, flat = 0.866;
+    const forward = new THREE.Vector3(-Math.cos(this.targetAngle) * flat, -rise, -Math.sin(this.targetAngle) * flat);
+    const right = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
+    const up = new THREE.Vector3().crossVectors(right, forward);
+    const tall = Math.tan((this.camera.fov * Math.PI) / 360), wide = tall * this.camera.aspect;
+    let distance = 0;
+    points.forEach((p) => {
+      const offset = p.clone().sub(target);
+      const depth = offset.dot(forward);
+      distance = Math.max(
+        distance,
+        Math.abs(offset.dot(right)) / (wide * 0.78) - depth,
+        Math.abs(offset.dot(up)) / (tall * 0.62) - depth
+      );
+    });
+    distance = THREE.MathUtils.clamp(distance, 385, 640);
+    return { height: distance * rise, radius: distance * flat };
+  }
   tick(dt) {
     // Without animation the camera jumps to its new place
     const ease = REDUCED_MOTION.matches ? 1 : 1 - Math.exp(-dt * 5);
     const showcase = this.orbiting ? UI.showcase() : null;
-    let height = 200, radius = 350, targetY = 0, targetZ = 0;
+    const target = new THREE.Vector3();
+    let height, radius;
     if (this.orbiting) {
       // Swings slowly from side to side. A full circle would look straight into the sun.
       if (!REDUCED_MOTION.matches) this.orbitTime += dt;
       const turn = Math.PI * 2;
       let swing = 0.2 - 0.45 * Math.sin(this.orbitTime * 0.09);
-      height = 150;
-      radius = 362;
+      height = 205;
+      radius = 480;
       if (showcase === "both") {
         swing = 0;
-        height = 105;
-        radius = 255;
+        height = 150;
+        radius = 360;
       } else if (showcase !== null) {
         // Close to one car, seen from its front corner
         const side = showcase === 0 ? 1 : -1;
         swing = -side * (0.75 + 0.3 * Math.sin(this.orbitTime * 0.35));
         height = 17;
         radius = 52;
-        targetY = 4;
-        targetZ = side * 50;
+        target.set(0, 4, side * ARENA.spawnZ);
       }
       this.targetAngle = swing + Math.round((this.angle - swing) / turn) * turn;
-    }
+    } else ({ height, radius } = this.follow(target));
     const slow = this.orbiting && showcase === null && !REDUCED_MOTION.matches;
     this.angle += (this.targetAngle - this.angle) * (slow ? 1 - Math.exp(-dt * 1.5) : ease);
-    this.height += (height - this.height) * ease;
-    this.radius += (radius - this.radius) * ease;
-    this.target.lerp(new THREE.Vector3(0, targetY, targetZ), ease);
+    // Gentle while following the play, or the picture would jerk with every hit
+    const glide = this.orbiting || REDUCED_MOTION.matches ? ease : 1 - Math.exp(-dt * 2.2);
+    this.height += (height - this.height) * glide;
+    this.radius += (radius - this.radius) * glide;
+    this.target.lerp(target, glide);
     // Menus cover the left side, so move the stadium to the right
     const wanted = !UI.isOpen() || innerWidth <= 900 ? 0 : showcase === null ? 0.17 : 0.25;
     this.offset += (wanted - this.offset) * ease;
@@ -79,10 +113,13 @@ class Match {
   constructor(robots, ball, camera) {
     this.robots = robots; // player 1 and player 2
     this.ball = ball;
-    this.director = new CameraDirector(camera);
+    this.director = new CameraDirector(camera, () =>
+      [ball.ballObj.ballMesh, ...robots.map((robot) => robot.robotObj.body)].map((mesh) => mesh.position)
+    );
     this.state = "loading";
     this.stateTime = 0;
     this.physicsPaused = false;
+    this.powers = new PowerUps(robots, ball);
     this.reset();
 
     ball.onTouch = (robot, speed) => {
@@ -93,6 +130,7 @@ class Match {
       if (this.lastTouch !== player || this.clock - this.touchTime > 0.4) this.stats[player].touches++;
       this.lastTouch = player;
       this.touchTime = this.clock;
+      this.powers.touch(player);
     };
     ball.onBounce = (speed) => Sound.hit(speed / 130);
 
@@ -130,6 +168,7 @@ class Match {
     this.clock = 0;
     this.goals = [];
     this.golden = false;
+    this.powers.collected = [0, 0];
     this.lastTouch = null;
     this.touchTime = 0;
     this.stats = [0, 1].map(() => ({ touches: 0, topSpeed: 0, hardestShot: 0 }));
@@ -145,6 +184,8 @@ class Match {
     return !["loading", "menu", "result"].includes(this.state);
   }
   resetPositions() {
+    this.powers.clear();
+    [0, 1].forEach((i) => UI.setEffects(i, {}));
     this.robots.forEach((robot) => robot.respawn());
     this.ball.createBall();
     [0, 1].forEach((i) => UI.setNotice(i, null));
@@ -185,6 +226,7 @@ class Match {
     this.applyLooks();
     this.goalsToWin = Settings.get("goals");
     this.timeLimit = Settings.get("minutes") * 60;
+    this.usePowers = Settings.get("powers");
     this.reset();
     this.setPhysicsPaused(false);
     this.director.setView(Settings.get("view"));
@@ -277,6 +319,7 @@ class Match {
         ["Ball touches", first.touches, second.touches, ""],
         ["Hardest shot", kmh(first.hardestShot), kmh(second.hardestShot), " km/h"],
         ["Top speed", kmh(first.topSpeed), kmh(second.topSpeed), " km/h"],
+        ...(this.usePowers ? [["Power-ups", ...this.powers.collected, ""]] : []),
       ],
     });
     this.resetPositions();
@@ -330,6 +373,10 @@ class Match {
       if (this.clock > 8) UI.fadeHint();
       this.updateClock();
       this.showOverturned();
+      if (this.usePowers) {
+        this.powers.tick(dt);
+        [0, 1].forEach((i) => UI.setEffects(i, this.powers.active[i]));
+      }
       if (this.timeLimit && !this.golden && this.clock >= this.timeLimit) this.timeUp();
       else if (this.golden && this.goldenShown && this.clock - this.goldenShown > 2.2) {
         this.goldenShown = 0;
@@ -365,6 +412,7 @@ class Match {
 
     const position = ball.ballObj.ballMesh.position;
     if (this.state === "playing") {
+      this.powers.physicsStep();
       this.robots.forEach((robot, i) => {
         const { x, z } = robot.robotObj.body._physijs.linearVelocity;
         this.stats[i].topSpeed = Math.max(this.stats[i].topSpeed, Math.hypot(x, z));
@@ -376,7 +424,7 @@ class Match {
       }
       if (position.y < 0) {
         // The ball drops below the pitch only behind a goal line
-        if (Math.abs(position.x) < 64) this.goal(position.z < 0 ? 0 : 1);
+        if (Math.abs(position.x) < ARENA.goalHalf + 4) this.goal(position.z < 0 ? 0 : 1);
         else {
           ball.createBall();
           UI.toast("Out of play. New ball.");

@@ -141,6 +141,37 @@ const UI = (function () {
   document.querySelectorAll("[data-keys]").forEach((el) => el.append(...keyDiagram(Number(el.dataset.keys))));
   $("keyboard-warning").hidden = !window.matchMedia("(hover: none) and (pointer: coarse)").matches;
 
+  // ------------------------------------------------------------- power-ups
+
+  // The icons are fixed text from powerups.js
+  const powerIcon = (power) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${power.icon}"/></svg>`;
+
+  Object.values(POWERS).forEach((power) => {
+    const item = document.createElement("li"), text = document.createElement("span"), name = document.createElement("strong");
+    item.style.setProperty("--power", power.color);
+    item.innerHTML = powerIcon(power);
+    name.textContent = power.name;
+    text.append(name, " " + power.text);
+    item.append(text);
+    $("help-powers").append(item);
+  });
+
+  // One label for each power, with a bar that runs out. Only shown while it is active.
+  const effectLabels = [0, 1].map((player) => {
+    const labels = {};
+    Object.keys(POWERS).forEach((id) => {
+      const label = document.createElement("div"), bar = document.createElement("i");
+      label.className = "effect";
+      label.hidden = true;
+      label.style.setProperty("--power", POWERS[id].color);
+      label.innerHTML = powerIcon(POWERS[id]);
+      label.append(POWERS[id].name, bar);
+      $("effects-" + player).append(label);
+      labels[id] = { label, bar };
+    });
+    return labels;
+  });
+
   // ----------------------------------------------------- setup and settings
 
   const setupForm = $("setup-form"), settingsForm = $("settings-form");
@@ -233,6 +264,7 @@ const UI = (function () {
       names: [0, 1].map((i) => $("name-" + i).value.trim()),
       goals: Number(setupForm.elements.goals.value),
       minutes: Number(setupForm.elements.minutes.value),
+      powers: setupForm.elements.powers.value === "on",
     };
   }
   function saveSetup() {
@@ -249,6 +281,7 @@ const UI = (function () {
     Settings.get("names").forEach((name, i) => ($("name-" + i).value = name));
     setupForm.elements.goals.value = Settings.get("goals");
     setupForm.elements.minutes.value = Settings.get("minutes");
+    setupForm.elements.powers.value = Settings.get("powers") ? "on" : "off";
     applyLooks();
     describeSetup();
   }
@@ -441,6 +474,13 @@ const UI = (function () {
     setClock(seconds, urgent) {
       setText("hud-clock", formatTime(seconds));
       $("hud-clock").parentElement.classList.toggle("urgent", urgent);
+    },
+    // active: power -> seconds left
+    setEffects(player, active) {
+      Object.entries(effectLabels[player]).forEach(([id, { label, bar }]) => {
+        label.hidden = !active[id];
+        if (active[id]) bar.style.transform = `scaleX(${active[id] / POWERS[id].seconds})`;
+      });
     },
     // text: null hides it
     setNotice(player, text) {

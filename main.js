@@ -50,8 +50,8 @@ function sceneInit() {
   // initGroundsTemp();
   const groundObj = new levelGeometry();
 
-  const robot1 = new robotWrapper(0, 5, 50, playerLook(0).carId, 1);
-  const robot2 = new robotWrapper(0, 5, -50, playerLook(1).carId, 2);
+  const robot1 = new robotWrapper(0, 5, ARENA.spawnZ, playerLook(0).carId, 1);
+  const robot2 = new robotWrapper(0, 5, -ARENA.spawnZ, playerLook(1).carId, 2);
 
   // MOVEMENT
   gameController.robotControlsInit(robot1);

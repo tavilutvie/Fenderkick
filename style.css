@@ -343,7 +343,7 @@ legend,
 }
 .rules {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr 1.25fr 0.8fr;
     gap: 1rem;
 }
 
@@ -481,6 +481,9 @@ legend,
 }
 
 /* ---------- In-game display ---------- */
+.hud > * {
+    z-index: 5; /* above the 3D picture */
+}
 .hud.covered {
     visibility: hidden; /* the open menu shows the score itself */
 }
@@ -591,9 +594,91 @@ legend,
 .hud-hint.faded {
     opacity: 0;
 }
+.effects {
+    position: fixed;
+    top: 5.6rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+.effects.team-0 {
+    right: calc(50% + 0.5rem);
+    justify-content: flex-end;
+}
+.effects.team-1 {
+    left: calc(50% + 0.5rem);
+}
+.effect {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.8rem 0.5rem 0.6rem;
+    background: var(--panel);
+    font: 600 1.15rem/1.1 var(--display);
+    white-space: nowrap;
+    animation: arrive 0.25s;
+}
+.effect svg,
+.powers svg {
+    width: 1.2rem;
+    height: 1.2rem;
+    flex: none;
+    fill: var(--power);
+}
+.effect i {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 0.2rem;
+    background: var(--power);
+    transform-origin: left;
+}
+.help-group {
+    display: grid;
+    gap: 0.6rem;
+}
+.help-group small {
+    margin-left: 0.5rem;
+    font: 400 0.92rem "Saira", system-ui, sans-serif;
+    color: var(--muted);
+}
+/* The longest screen: closer together, so that it needs no scrolling */
+[data-screen="help"] {
+    gap: 0.9rem;
+    padding-top: 2.5vh;
+    padding-bottom: 2.5vh;
+}
+[data-screen="help"] .player {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.4rem 0.8rem;
+}
+[data-screen="help"] .keys {
+    flex: 0 0 100%;
+}
+.powers {
+    list-style: none;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.45rem 1.5rem;
+    font-size: 0.92rem;
+    color: var(--muted);
+}
+.powers li {
+    display: flex;
+    gap: 0.6rem;
+}
+.powers strong {
+    color: var(--text);
+    font-weight: 600;
+}
 .notice {
     position: fixed;
-    top: 6.2rem;
+    top: 8.6rem;
     padding: 0.4rem 0.9rem;
     border-left: 5px solid var(--team);
     background: var(--panel);
@@ -762,6 +847,9 @@ canvas.confetti {
 @keyframes bump {
     30% { transform: scale(1.35); }
 }
+@keyframes arrive {
+    from { transform: scale(1.35); opacity: 0; }
+}
 @keyframes pop {
     from { transform: scale(1.7); opacity: 0; }
 }
@@ -822,8 +910,12 @@ canvas.confetti {
     .keys {
         gap: 0.35rem 0;
     }
-    .key-list {
+    .key-list,
+    .powers {
         grid-template-columns: 1fr;
+    }
+    .rules {
+        grid-template-columns: 1fr 1fr;
     }
     .game-title {
         font-size: 5rem;

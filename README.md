@@ -34,6 +34,20 @@ Then open <http://localhost:8000>.
 
 Each player also picks one of six colours, which their goal, supporters and scoreboard take over. A match can have a time limit; a draw then goes to a golden goal.
 
+## Power-ups
+
+Bubbles appear on the pitch during play. Drive through one to use it at once.
+
+| Bubble | |
+|---|---|
+| Turbo | Drive much faster for 5 seconds |
+| Power shot | Your next touch within 10 seconds blasts the ball, helped a little towards the goal |
+| Magnet | Pulls the ball to your car for 5 seconds |
+| Freeze | Stops the other car for 2.5 seconds |
+| Goal shield | Closes your own goal for 8 seconds |
+
+They can be switched off when setting up a match.
+
 ## Code
 
 | File | What it does |
@@ -41,6 +55,8 @@ Each player also picks one of six colours, which their goal, supporters and scor
 | `main.js` | Sets up the scene and runs the frame loop |
 | `match.js` | Rules and flow of a match, and the camera |
 | `classes.js` | Physics of the cars, the ball and the arena |
+| `arena.js` | Size of the pitch, walls, goals and floodlights |
+| `powerups.js` | The power-up bubbles and what they do |
 | `garage.js` | Car types and colour themes |
 | `graphics.js` | Models, stadium, lighting, reflections and post-processing |
 | `ui.js`, `style.css` | Menus and in-game display |
