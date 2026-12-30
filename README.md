@@ -84,6 +84,12 @@ Bubbles appear on the pitch during play. Drive through one to use it at once.
 
 They can be switched off when setting up a match.
 
+## Music
+
+Choose a track in the settings, or Shuffle for another one in every match: Night Drive (synthwave), Terrace (stadium chant), Overtime (drum and bass), Carnival (samba), Arcade (chiptune) or Golden Hour (slow and warm). Music and sound effects have their own volume, and <kbd>M</kbd> mutes both.
+
+The music follows the match. It is calm in the menus, plays with all instruments during a match, and gets faster and fuller when the next goal can decide it or in the last 30 seconds.
+
 ## Credits and shop
 
 Every finished match earns credits: 20 for playing, 10 for each goal that a player scores and 30 for a win. Against the bot, a win is worth 20, 40 or 80 credits for the easy, normal and hard level. New players start with 100.
@@ -108,6 +114,7 @@ Credits and purchases are saved in the browser. They do not move to another brow
 | `graphics.js` | Models, stadium, lighting, reflections and post-processing |
 | `ui.js`, `style.css` | Menus and in-game display |
 | `sound.js` | Synthesised sound effects |
+| `music.js` | The music: tracks as patterns of notes, and the synthesiser that plays them |
 | `settings.js` | Preferences saved in the browser |
 
 If the game is slow, choose Settings → Graphics → Low.

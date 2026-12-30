@@ -2,7 +2,10 @@
 const Settings = (function () {
   const KEY = "fenderkick";
   const values = {
-    volume: 60, // 0 - 100
+    volume: 60, // of the effects, 0 - 100
+    music: 60, // volume, 0 - 100
+    track: "shuffle", // or one of TRACKS, see music.js
+    muted: false, // effects and music, with the M key
     view: 1, // camera at kickoff, 1 - 4
     quality: "auto", // auto, high, low
     names: ["", ""],

@@ -468,9 +468,23 @@ const UI = (function () {
     high: "Always full sharpness. Needs a fast computer.",
     low: "Less grass and a smaller crowd, for slower computers.",
   };
+  // Shuffle, then all tracks
+  $("tracks").append(...[["shuffle", "Shuffle"], ...Object.entries(TRACKS).map(([id, { name }]) => [id, name])].map(([id, name]) => {
+    const label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
+    Object.assign(input, { type: "radio", name: "track", value: id });
+    text.textContent = name;
+    label.append(input, text);
+    return label;
+  }));
   function fillSettings() {
-    $("volume").value = Settings.get("volume");
-    $("volume-value").textContent = Settings.get("volume") ? Settings.get("volume") + "%" : "Off";
+    ["volume", "music"].forEach((id) => {
+      const volume = Settings.get(id);
+      $(id).value = volume;
+      $(id + "-value").textContent = !volume ? "Off" : Settings.get("muted") ? "Muted, M turns it on" : volume + "%";
+    });
+    const track = TRACKS[Settings.get("track")];
+    settingsForm.elements.track.value = track ? Settings.get("track") : "shuffle";
+    $("track-hint").textContent = track ? track.style : "Another track for every match.";
     settingsForm.elements.view.value = Settings.get("view");
     settingsForm.elements.quality.value = Settings.get("quality");
     const changed = Settings.get("quality") !== loadedQuality;
@@ -481,10 +495,15 @@ const UI = (function () {
   settingsForm.addEventListener("submit", (event) => event.preventDefault());
   settingsForm.addEventListener("input", (event) => {
     const { name, id, value } = event.target;
-    if (id === "volume") {
-      Settings.set("volume", Number(value));
+    if (id === "volume" || id === "music") {
+      Settings.set(id, Number(value));
+      Settings.set("muted", false);
       Sound.applyVolume();
-      Sound.select();
+      Music.applyVolume();
+      if (id === "volume") Sound.select();
+    } else if (name === "track") {
+      Settings.set("track", value);
+      Music.choose();
     } else if (name === "view") {
       Settings.set("view", Number(value));
       handlers.view(Number(value));

@@ -201,10 +201,19 @@
             <h2>Settings</h2>
             <form id="settings-form">
                 <div class="slider">
-                    <label for="volume">Sound volume</label>
+                    <label for="volume">Sound effects</label>
                     <output id="volume-value" for="volume"></output>
                     <input id="volume" type="range" min="0" max="100" step="10" />
                 </div>
+                <div class="slider">
+                    <label for="music">Music</label>
+                    <output id="music-value" for="music"></output>
+                    <input id="music" type="range" min="0" max="100" step="10" />
+                </div>
+                <fieldset class="segmented tracks" id="tracks">
+                    <legend>Track</legend>
+                </fieldset>
+                <p class="hint" id="track-hint"></p>
                 <fieldset class="segmented">
                     <legend>Camera at kickoff</legend>
                     <label><input type="radio" name="view" value="1" /><span>1</span></label>
@@ -282,6 +291,7 @@
         <script src="gamepad.js"></script>
         <script src="bot.js"></script>
         <script src="sound.js"></script>
+        <script src="music.js"></script>
         <script src="ui.js"></script>
         <script src="libs/three.min.js"></script>
         <script type="text/javascript" src="./libs/physi.js"></script>

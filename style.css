@@ -268,6 +268,11 @@ legend,
     font: 600 1.25rem/1.2 var(--display);
     background: rgba(20, 28, 46, 0.7);
 }
+/* Too many for one row */
+.tracks label {
+    flex: 1 0 25%;
+    margin-bottom: -2px;
+}
 .segmented label:hover span {
     background: rgba(50, 62, 92, 0.8);
 }

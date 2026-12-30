@@ -274,6 +274,7 @@ class Match {
     UI.showHud(true);
     UI.show(null);
     Sound.crowd(0.6);
+    Music.newMatch();
     this.kickoff();
   }
 
@@ -331,6 +332,7 @@ class Match {
     );
     Graphics.celebrate(team, this.powers.goalSide(conceded));
     Sound.goal();
+    Music.duck(2.2);
   }
 
   finish(reason) {
@@ -409,8 +411,18 @@ class Match {
     UI.toast("Camera " + number);
   }
 
+  // Calm in the menus, and more excited when the next goal can decide the match
+  // or the time is nearly up
+  musicMood() {
+    if (["loading", "menu", "result", "fulltime"].includes(this.state)) return "menu";
+    if (this.state === "paused" || this.state === "resuming") return "pause";
+    const matchPoint = this.goalsToWin > 1 && Math.max(...this.score) >= this.goalsToWin - 1;
+    return matchPoint || this.golden || (this.timeLimit && this.timeLimit - this.clock <= 30) ? "final" : "match";
+  }
+
   tick(dt) {
     this.readControls(dt);
+    Music.setMood(this.musicMood());
     this.director.tick(dt);
     this.stateTime += dt;
 

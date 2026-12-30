@@ -1,7 +1,7 @@
-// All sounds are synthesised, so there are no audio files to load.
+// All sounds are synthesised, so there are no audio files to load. Music: see music.js.
 // Browsers only allow sound after a click or key press, hence unlock().
 const Sound = (function () {
-  let context = null, master = null, crowd = null, noise = null;
+  let context = null, master = null, effects = null, crowd = null, noise = null;
 
   function unlock() {
     if (context) {
@@ -13,7 +13,12 @@ const Sound = (function () {
     context = new AudioContext();
     master = context.createGain();
     master.connect(context.destination);
+    effects = context.createGain();
+    effects.connect(master);
     applyVolume();
+    Music.start(context, master);
+    // Silence while the game is not on screen
+    document.addEventListener("visibilitychange", () => (document.hidden ? context.suspend() : context.resume()));
 
     noise = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);
     const data = noise.getChannelData(0);
@@ -23,7 +28,7 @@ const Sound = (function () {
     crowd = context.createGain();
     crowd.gain.value = 0;
     playNoise(crowd, 520, 0.6, true);
-    crowd.connect(master);
+    crowd.connect(effects);
   }
 
   function playNoise(output, frequency, q, loop) {
@@ -45,7 +50,7 @@ const Sound = (function () {
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.exponentialRampToValueAtTime(peak, now + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + length);
-    gain.connect(master);
+    gain.connect(effects);
     return gain;
   }
 
@@ -60,21 +65,24 @@ const Sound = (function () {
   }
 
   function applyVolume() {
-    if (master) master.gain.value = Math.pow(Settings.get("volume") / 100, 1.6);
+    if (!context) return;
+    master.gain.value = Settings.get("muted") ? 0 : 1;
+    effects.gain.value = Math.pow(Settings.get("volume") / 100, 1.6);
   }
 
   const ready = () => context && context.state === "running";
-  let lastHit = 0, volumeBeforeMute = 60;
+  let lastHit = 0;
 
   return {
     unlock,
     applyVolume,
+    // Effects and music together. Returns whether there is sound now.
     toggleMute() {
-      const volume = Settings.get("volume");
-      if (volume > 0) volumeBeforeMute = volume;
-      Settings.set("volume", volume > 0 ? 0 : volumeBeforeMute);
+      const muted = !Settings.get("muted");
+      Settings.set("muted", muted);
+      if (!muted && !Settings.get("volume") && !Settings.get("music")) Settings.set("volume", 60);
       applyVolume();
-      return volume === 0;
+      return !muted;
     },
     move() { if (ready()) tone("triangle", 520, 480, 0.06, 0.05); },
     select() { if (ready()) tone("triangle", 440, 760, 0.14, 0.11); },
