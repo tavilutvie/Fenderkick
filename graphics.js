@@ -24,7 +24,7 @@ const Graphics = (function () {
     crowdFill: LOW ? 0.45 : 0.66,
     shadowSize: LOW ? 1024 : 2048,
     volumetricSteps: LOW ? 10 : 14,
-    maxPixelRatio: LOW ? 1 : 1.5,
+    maxPixelRatio: { low: 1, high: 1.5 }[QUALITY] || 1.35, // auto leaves room for other programs
     exposure: 1.0,
     bloom: { strength: 0.4, radius: 0.65, threshold: 1.5 },
   };
@@ -44,7 +44,9 @@ const Graphics = (function () {
     markings: { value: null }, // R = painted lines, G = standing water
     reflection: { value: null },
     reflectionMatrix: { value: new THREE.Matrix4() },
-    pushers: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
+    // Both cars, the ball and the extra ball: x, y, z, radius. Far away while not in use.
+    pushers: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(9999, 0, 9999, 1)) },
+    stadium: { value: 1 }, // brightness of the stands
   };
 
   // Floodlights and headlights, for shaders that do their own lighting
@@ -69,6 +71,38 @@ const Graphics = (function () {
       return step(c.z - 0.0008, unpackRGBAToDepth(texture2D(map, c.xy)));
     }
   `;
+
+  // three.js works out every lamp for every pixel. Pixels that a lamp cannot reach
+  // skip it here, which looks the same and matters a lot for the narrow headlights.
+  function speedUpLighting() {
+    const patch = (chunk, from, to) => {
+      const source = THREE.ShaderChunk[chunk], start = source.indexOf(from[0]), end = source.indexOf(from[1], start);
+      if (start < 0 || end < 0) return console.warn("Lighting: unexpected three.js shader", chunk);
+      THREE.ShaderChunk[chunk] = source.slice(0, start) + to(source.slice(start, end)) + source.slice(end);
+    };
+    patch("lights_fragment_begin", ["getSpotDirectLightIrradiance(", "#pragma unroll_loop_end"], (loop) =>
+      loop
+        .replace("directLight );", "directLight );\nif ( directLight.visible && dot( geometry.normal, directLight.direction ) > 0.0 ) {")
+        .replace("RE_Direct( directLight, geometry, material, reflectedLight );", "$&\n}")
+    );
+    // Soft shadow edges from 4 samples instead of 16
+    patch("shadowmap_pars_fragment", ["vec2 texelSize = vec2( 1.0 ) / shadowMapSize;\n\t\t\tfloat dx = ", "#elif defined( SHADOWMAP_TYPE_VSM )"], () => `
+      vec2 grid = shadowMapSize / 1.5;
+      vec2 cell = shadowCoord.xy * grid - 0.5;
+      vec2 f = fract( cell );
+      vec4 box = ( floor( cell ).xyxy + vec4( 0.5, 0.5, 1.5, 1.5 ) ) / grid.xyxy;
+      shadow = mix(
+        mix( texture2DCompare( shadowMap, box.xy, shadowCoord.z ), texture2DCompare( shadowMap, box.zy, shadowCoord.z ), f.x ),
+        mix( texture2DCompare( shadowMap, box.xw, shadowCoord.z ), texture2DCompare( shadowMap, box.zw, shadowCoord.z ), f.x ),
+        f.y );
+      `);
+  }
+
+  // Meshes with a simple version for the match cameras, which are far away
+  const detailed = [];
+  function setDetail(near) {
+    detailed.forEach(({ mesh, close, far }) => (mesh.geometry = near ? close : far));
+  }
 
   let renderer, scene, camera, pipeline;
   const lamps = [];
@@ -145,6 +179,36 @@ const Graphics = (function () {
     });
     merged.setIndex(index);
     return merged;
+  }
+
+  // Joins the parts of a model that share a material. Every separate mesh is drawn up
+  // to seven times per frame: four shadow maps, reflection, depth and picture.
+  function joinParts(group) {
+    const sets = new Map();
+    group.children.filter((part) => part.isMesh && !part.children.length).forEach((part) => {
+      part.updateMatrix();
+      if (part.matrix.determinant() < 0) return; // mirrored parts would turn inside out
+      const key = [part.material.uuid, part.castShadow, part.receiveShadow, part.layers.mask].join();
+      if (!sets.has(key)) sets.set(key, []);
+      sets.get(key).push(part);
+    });
+    sets.forEach((parts) => {
+      if (parts.length < 2) return;
+      const geometries = parts.map((part) => part.geometry.clone().applyMatrix4(part.matrix));
+      const shared = Object.keys(geometries[0].attributes).filter((name) => geometries.every((g) => g.attributes[name]));
+      geometries.forEach((g) =>
+        Object.keys(g.attributes).forEach((name) => shared.includes(name) || g.deleteAttribute(name))
+      );
+      const joined = new THREE.Mesh(mergeGeometries(geometries), parts[0].material);
+      joined.castShadow = parts[0].castShadow;
+      joined.receiveShadow = parts[0].receiveShadow;
+      joined.layers.mask = parts[0].layers.mask;
+      parts.forEach((part) => {
+        group.remove(part);
+        part.geometry.dispose();
+      });
+      group.add(joined);
+    });
   }
 
   // aoMap reads the second UV set
@@ -349,11 +413,11 @@ const Graphics = (function () {
   const PITCH_GLSL = `
     uniform sampler2D uMasks;
     vec2 maskUv(vec2 xz) { return xz / vec2(${MASK_SIZE.x.toFixed(1)}, ${MASK_SIZE.z.toFixed(1)}) + 0.5; }
-    uniform vec4 uPushers[3];
+    uniform vec4 uPushers[4];
     // Soft shade where the ball and the cars touch the ground
     float contactShade(vec3 p) {
       float shade = 1.0;
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < 4; i++) {
         float d = length(p.xz - uPushers[i].xz) / uPushers[i].w;
         float lift = max(0.0, uPushers[i].y - uPushers[i].w * 0.6 - 2.5);
         shade *= 1.0 - 0.72 * exp(-d * d * 2.2) * exp(-lift * 0.35);
@@ -671,7 +735,8 @@ const Graphics = (function () {
   // The floodlights point at the pitch. The stands only get the light that
   // bounces off it, which fades towards the upper rows.
   function useSpillLight(shader) {
-    shader.vertexShader = shader.vertexShader.replace(
+    shader.uniforms.uStadium = shared.stadium;
+    shader.vertexShader = "uniform float uStadium;\n" + shader.vertexShader.replace(
       "#include <lights_lambert_vertex>",
       `vec3 seatPosition = (instanceMatrix * vec4(transformed, 1.0)).xyz;
       vec3 seatNormal = normalize(mat3(instanceMatrix) * objectNormal);
@@ -680,26 +745,54 @@ const Graphics = (function () {
       float spill = saturate(dot(seatNormal, toPitch / pitchDistance) * 0.85 + 0.15);
       vLightFront = vec3(0.0);
       vIndirectFront = vec3(1.0, 0.93, 0.8) * spill * 26000.0 / (pitchDistance * pitchDistance);
-      vIndirectFront += vec3(0.16, 0.21, 0.34) * (0.6 + 0.4 * seatNormal.y) * 3.0;`
+      vIndirectFront += vec3(0.16, 0.21, 0.34) * (0.6 + 0.4 * seatNormal.y) * 3.0;
+      vIndirectFront *= uStadium;`
     );
   }
 
   let paintCrowd = null;
   function createSeatsAndCrowd() {
+    // Split into sectors, so that the ones behind the camera are not drawn
+    const SECTORS = 12;
+    const sectorOf = ([x, , z]) => Math.floor((Math.atan2(z, x) / (Math.PI * 2) + 1) * SECTORS) % SECTORS;
+    const bySector = (list) => {
+      list.sort((a, b) => sectorOf(a) - sectorOf(b));
+      const parts = [];
+      list.forEach((place, i) => {
+        const last = parts[parts.length - 1];
+        if (last && last.sector === sectorOf(place)) last.count++;
+        else parts.push({ sector: sectorOf(place), start: i, count: 1 });
+      });
+      parts.forEach((part) => {
+        const points = list.slice(part.start, part.start + part.count).map(([x, y, z]) => new THREE.Vector3(x, y + 3, z));
+        part.bounds = new THREE.Sphere().setFromPoints(points);
+        part.bounds.radius += 6;
+      });
+      return parts;
+    };
+    // Shares the shape, but has bounds of its own
+    const sectorGeometry = (geometry, bounds) => {
+      const copy = new THREE.BufferGeometry();
+      Object.keys(geometry.attributes).forEach((name) => copy.setAttribute(name, geometry.attributes[name]));
+      if (geometry.index) copy.setIndex(geometry.index);
+      copy.boundingSphere = bounds;
+      return copy;
+    };
+    const addToStands = (mesh) => {
+      mesh.layers.set(LAYER_MAIN_ONLY);
+      scene.add(mesh);
+    };
     const seats = [];
     forEachSeat((x, y, z, angle) => seats.push([x, y, z, angle]));
+    const seatSectors = bySector(seats);
 
     // Local +x points away from the pitch
     const seatGeometry = mergeGeometries([
       new THREE.BoxBufferGeometry(1.5, 0.25, 1.8).translate(0, 1.5, 0),
       new THREE.BoxBufferGeometry(0.25, 1.7, 1.8).translate(0.8, 2.3, 0),
     ].map((g) => { g.deleteAttribute("uv"); return g; }));
-    const seatMesh = new THREE.InstancedMesh(
-      seatGeometry,
-      new THREE.MeshLambertMaterial({ color: 0x0b1626 }),
-      seats.length
-    );
-    seatMesh.material.onBeforeCompile = useSpillLight;
+    const seatMaterial = new THREE.MeshLambertMaterial({ color: 0x0b1626 });
+    seatMaterial.onBeforeCompile = useSpillLight;
 
     // Seated spectator: legs, torso, arms, head, hair
     const personGeometry = mergeGeometries([
@@ -712,14 +805,37 @@ const Graphics = (function () {
       tagPart(new THREE.SphereBufferGeometry(0.56, 6, 3, 0, Math.PI * 2, 0, 1.7).scale(0.95, 0.9, 0.95).translate(0.24, 5.1, 0), 3),
     ]);
 
+    // Only the sides that face the pitch
+    const simpleSeat = mergeGeometries([
+      new THREE.PlaneBufferGeometry(1.8, 1.7).rotateY(-Math.PI / 2).translate(0.67, 2.3, 0),
+      new THREE.PlaneBufferGeometry(1.5, 1.8).rotateX(-Math.PI / 2).translate(0, 1.63, 0),
+      new THREE.PlaneBufferGeometry(1.8, 0.25).rotateY(-Math.PI / 2).translate(-0.75, 1.5, 0),
+    ].map((g) => { g.deleteAttribute("uv"); return g; }));
+
+    // For the match cameras, where a person is about 10 pixels tall
+    const simplePerson = mergeGeometries([
+      tagPart(new THREE.BoxBufferGeometry(1.7, 1.5, 1.1).translate(-0.55, 1.45, 0), 2),
+      tagPart(new THREE.CylinderBufferGeometry(0.85, 0.7, 2.3, 4).rotateY(Math.PI / 4).scale(0.8, 1, 1.3).translate(0.2, 3.1, 0), 0),
+      tagPart(new THREE.SphereBufferGeometry(0.6, 4, 3).scale(0.95, 1.15, 0.95).translate(0.1, 4.85, 0), 1),
+      tagPart(new THREE.ConeBufferGeometry(0.55, 0.5, 5, 1, true).translate(0.25, 5.4, 0), 3),
+    ]);
+
     const dummy = new THREE.Object3D();
     const people = [];
-    seats.forEach(([x, y, z, angle], i) => {
-      dummy.position.set(x, y, z);
-      dummy.rotation.set(0, -angle, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      seatMesh.setMatrixAt(i, dummy.matrix);
+    seatSectors.forEach(({ start, count, bounds }) => {
+      const [close, far] = [seatGeometry, simpleSeat].map((geometry) => sectorGeometry(geometry, bounds));
+      const mesh = new THREE.InstancedMesh(close, seatMaterial, count);
+      detailed.push({ mesh, close, far });
+      for (let i = 0; i < count; i++) {
+        const [x, y, z, angle] = seats[start + i];
+        dummy.position.set(x, y, z);
+        dummy.rotation.set(0, -angle, 0);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      }
+      addToStands(mesh);
+    });
+    seats.forEach(([x, y, z, angle]) => {
       // People sit in groups, not evenly spread out
       const fill = SETTINGS.crowdFill + (fbm(x * 0.05 + 9, z * 0.05 + y * 0.09, 3) - 0.5) * 1.1;
       if (random() < fill) people.push([x, y, z, angle]);
@@ -729,7 +845,8 @@ const Graphics = (function () {
     const skin = new Float32Array(people.length * 3);
     const seed = new Float32Array(people.length);
     const crowdMaterial = new THREE.MeshLambertMaterial();
-    const crowd = new THREE.InstancedMesh(personGeometry, crowdMaterial, people.length);
+    const matrices = new Float32Array(people.length * 16);
+    const crowdSectors = bySector(people);
     const neutral = [0x1b1d22, 0x2b3444, 0x8d9096, 0xc8c6c0, 0x3a2f2a, 0x20382c, 0x4a1f24, 0x5b6675];
     const skins = [0xf0c8a8, 0xd9a47c, 0xb97f56, 0x8a5a3a, 0x5b3a26, 0xe3b48f];
     const color = new THREE.Color(), grey = new THREE.Color(0.12, 0.12, 0.13);
@@ -740,7 +857,7 @@ const Graphics = (function () {
       const size = 0.88 + random() * 0.2;
       dummy.scale.set(size, size, size);
       dummy.updateMatrix();
-      crowd.setMatrixAt(i, dummy.matrix);
+      dummy.matrix.toArray(matrices, i * 16);
       // Supporters sit behind the goal of their team
       const loyalty = Math.min(0.5, 0.06 + Math.abs(z) / (HALF_Z * 4.2));
       if (random() < loyalty) clothes[i].player = z > 0 ? 0 : 1;
@@ -750,18 +867,30 @@ const Graphics = (function () {
       color.setHex(skins[Math.floor(random() * skins.length)]).convertSRGBToLinear().multiplyScalar(0.7).toArray(skin, i * 3);
       seed[i] = random();
     });
-    const shirts = new THREE.InstancedBufferAttribute(shirt, 3);
-    personGeometry.setAttribute("shirt", shirts);
+    const shirts = [];
+    crowdSectors.forEach(({ start, count, bounds }) => {
+      const part = (values, size) =>
+        new THREE.InstancedBufferAttribute(values.subarray(start * size, (start + count) * size), size);
+      const attributes = { shirt: part(shirt, 3), skin: part(skin, 3), seed: part(seed, 1) };
+      shirts.push(attributes.shirt);
+      const [close, far] = [personGeometry, simplePerson].map((geometry) => {
+        const copy = sectorGeometry(geometry, bounds);
+        Object.keys(attributes).forEach((name) => copy.setAttribute(name, attributes[name]));
+        return copy;
+      });
+      const mesh = new THREE.InstancedMesh(close, crowdMaterial, count);
+      mesh.instanceMatrix = part(matrices, 16);
+      detailed.push({ mesh, close, far });
+      addToStands(mesh);
+    });
     paintCrowd = function () {
       clothes.forEach(({ player, neutral, fade, brightness }, i) => {
         color.set(player === undefined ? neutral : teams[player].paint.color);
         color.convertSRGBToLinear().lerp(grey, fade).multiplyScalar(brightness).toArray(shirt, i * 3);
       });
-      shirts.needsUpdate = true;
+      shirts.forEach((attribute) => (attribute.needsUpdate = true));
     };
     paintCrowd();
-    personGeometry.setAttribute("skin", new THREE.InstancedBufferAttribute(skin, 3));
-    personGeometry.setAttribute("seed", new THREE.InstancedBufferAttribute(seed, 1));
 
     crowdMaterial.onBeforeCompile = function (shader) {
       useSpillLight(shader);
@@ -797,11 +926,6 @@ const Graphics = (function () {
         .replace("#include <color_fragment>", "diffuseColor.rgb *= vPersonColor;");
     };
 
-    [seatMesh, crowd].forEach((mesh) => {
-      mesh.frustumCulled = false;
-      mesh.layers.set(LAYER_MAIN_ONLY);
-      scene.add(mesh);
-    });
     createCameraFlashes(people);
     stats.seats = seats.length;
     stats.people = people.length;
@@ -966,38 +1090,46 @@ const Graphics = (function () {
   // ------------------------------------------- 1. procedural instancing
 
   function createGrass() {
-    // One clump is a handful of bent, tapered blades
-    const blades = 7, position = [], normal = [], along = [], index = [];
-    for (let i = 0; i < blades; i++) {
-      const angle = (i / blades) * Math.PI * 2 + random();
-      const distance = 0.12 + random() * 0.55;
-      const x = Math.cos(angle * 2.3) * distance, z = Math.sin(angle * 2.3) * distance;
-      const height = 0.75 + random() * 0.55, width = 0.1 + random() * 0.05;
-      const dx = Math.cos(angle), dz = Math.sin(angle);
-      const bend = 0.2 + random() * 0.35;
-      const at = (h, side) => [
-        x + dx * width * side * (1 - h * 0.8) - dz * bend * h * h,
-        height * h,
-        z + dz * width * side * (1 - h * 0.8) + dx * bend * h * h,
-      ];
-      const first = i * 5;
-      index.push(first, first + 1, first + 2, first, first + 2, first + 3, first + 3, first + 2, first + 4);
-      [[0, -1], [0, 1], [0.55, 1], [0.55, -1], [1, 0]].forEach(([h, side]) => {
-        position.push(...at(h, side));
-        const n = new THREE.Vector3(-dz * 0.45, 1, dx * 0.45).normalize();
-        normal.push(n.x, n.y, n.z);
-        along.push(h);
-      });
-    }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(position), 3));
-    geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normal), 3));
-    geometry.setIndex(index);
-    geometry.setAttribute("along", new THREE.BufferAttribute(new Float32Array(along), 1));
+    // One clump is a handful of bent, tapered blades. From far away a blade is thinner
+    // than a pixel, so fewer and wider ones with a single triangle give the same lawn.
+    const createClump = (blades, wide, simple) => {
+      const position = [], normal = [], along = [], index = [];
+      for (let i = 0; i < blades; i++) {
+        const angle = (i / blades) * Math.PI * 2 + random();
+        const distance = 0.12 + random() * 0.55;
+        const x = Math.cos(angle * 2.3) * distance, z = Math.sin(angle * 2.3) * distance;
+        const height = 0.75 + random() * 0.55, width = (0.1 + random() * 0.05) * wide;
+        const dx = Math.cos(angle), dz = Math.sin(angle);
+        const bend = 0.2 + random() * 0.35;
+        const at = (h, side) => [
+          x + dx * width * side * (1 - h * 0.8) - dz * bend * h * h,
+          height * h,
+          z + dz * width * side * (1 - h * 0.8) + dx * bend * h * h,
+        ];
+        const corners = simple ? [[0, -1], [0, 1], [1, 0]] : [[0, -1], [0, 1], [0.55, 1], [0.55, -1], [1, 0]];
+        const faces = simple ? [0, 1, 2] : [0, 1, 2, 0, 2, 3, 3, 2, 4];
+        index.push(...faces.map((corner) => i * corners.length + corner));
+        corners.forEach(([h, side]) => {
+          position.push(...at(h, side));
+          const n = new THREE.Vector3(-dz * 0.45, 1, dx * 0.45).normalize();
+          normal.push(n.x, n.y, n.z);
+          along.push(h);
+        });
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(position), 3));
+      geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normal), 3));
+      geometry.setIndex(index);
+      geometry.setAttribute("along", new THREE.BufferAttribute(new Float32Array(along), 1));
+      return geometry;
+    };
+    const blades = 7;
+    const geometry = createClump(blades, 1, false);
 
     const count = SETTINGS.grassClumps;
     const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
     const mesh = new THREE.InstancedMesh(geometry, material, count);
+    detailed.push({ mesh, close: geometry, far: createClump(4, 2.1, true) });
     const dummy = new THREE.Object3D();
     // Jittered grid: random looking, but without bald spots
     const w = HALF_X * 2 - 3, d = HALF_Z * 2 - 3;
@@ -1062,7 +1194,7 @@ const Graphics = (function () {
           transformed.xz += vec2(0.42, 0.18) * bendAmount * (gust * 0.9 + flutter * 0.08);
 
           // Cars and the ball flatten the grass (w = radius)
-          for (int i = 0; i < 3; i++) {
+          for (int i = 0; i < 4; i++) {
             vec2 away = root.xz - uPushers[i].xz;
             float reach = 1.0 - smoothstep(uPushers[i].w * 0.6, uPushers[i].w, length(away));
             reach *= step(uPushers[i].y, uPushers[i].w + 2.0);
@@ -1148,6 +1280,7 @@ const Graphics = (function () {
       frame.push(add(lib.darkMetal, [0.5, height, 0.9], (i / panes - 0.5) * (length - 0.5), 0, 0));
     }
     frame.forEach((mesh) => (mesh.castShadow = mesh.receiveShadow = true));
+    joinParts(collider);
     hideCollider(collider);
   }
 
@@ -1177,14 +1310,39 @@ const Graphics = (function () {
     scene.add(strip);
   }
 
+  // Light strips of the goals at z+ and z-, in the colour of the player who defends them
+  const goalStrips = [emissiveMaterial(0xffffff, 5), emissiveMaterial(0xffffff, 5)];
+  let goalOwners = [0, 1], goalWarning = false;
+  function paintGoals() {
+    goalStrips.forEach((strip, goal) => {
+      const { glow } = teams[goalOwners[goal]].paint;
+      strip.emissive.setHex(glow[0]);
+      strip.emissiveIntensity = glow[1];
+    });
+  }
+  function setGoalOwners(owners) {
+    if (owners[0] === goalOwners[0]) return;
+    goalOwners = owners;
+    paintGoals();
+  }
+  // Blinks while the goals are about to change back
+  function warnGoals(on) {
+    goalWarning = on;
+  }
+  animated.push((now) => {
+    const blink = goalWarning && now % 0.4 < 0.2 ? 0.1 : 1;
+    goalStrips.forEach((strip, goal) => (strip.emissiveIntensity = teams[goalOwners[goal]].paint.glow[1] * blink));
+  });
+
   function createGoalDetails() {
     const lib = materials();
+    paintGoals();
     // LED edge along the top of the side walls
     [-1, 1].forEach((side) => addStrip(0.5, 0.5, HALF_Z * 2 - 4, side * (HALF_X - 2.2), ARENA.wallHeight + 0.6, 0, lib.stripWhite));
 
     const netTexture = createNetTexture();
     [-1, 1].forEach((side) => {
-      const { strip } = teamColors(side > 0 ? 0 : 1);
+      const strip = goalStrips[side > 0 ? 0 : 1];
       const lineZ = side * (HALF_Z - 1.8), inner = ARENA.goalHalf - 2.8;
       addStrip(inner * 2, 0.6, 0.6, 0, 37.2, lineZ, strip);
       [-inner, inner].forEach((x) => addStrip(0.6, 36, 0.6, x, 19, lineZ, strip));
@@ -1248,6 +1406,26 @@ const Graphics = (function () {
 
   // ----------------------------------------------------------- floodlights
 
+  // Lights out: the floodlights fade to a rest of moonlight, the headlights get stronger
+  const dimmers = [];
+  let dark = false, brightness = 1;
+  function setDark(on) {
+    dark = on;
+  }
+  animated.push(() => {
+    const goal = dark ? 0.045 : 1;
+    if (brightness === goal) return;
+    brightness += (goal - brightness) * 0.12;
+    if (Math.abs(brightness - goal) < 0.002) brightness = goal;
+    dimmers.forEach((dim) => dim(brightness));
+    materials().lamp.emissiveIntensity = 26 * brightness;
+    shared.stadium.value = 0.12 + 0.88 * brightness;
+    headlights.forEach((beam) => {
+      beam.intensity = HEADLIGHT * (3 - 2 * brightness);
+      beam.distance = 90 * (2 - brightness);
+    });
+  });
+
   function createFloodlight(light) {
     const lib = materials();
     const sx = Math.sign(light.position.x), sz = Math.sign(light.position.z);
@@ -1267,12 +1445,19 @@ const Graphics = (function () {
     light.shadow.camera.far = 480;
     light.shadow.bias = -0.0006;
     light.shadow.normalBias = 0.12;
+    light.shadow.autoUpdate = false; // the pipeline takes turns
     scene.add(light.target);
     lamps.push(light);
     lampUniforms.uShadowMatrix.value.push(light.shadow.matrix);
     lampUniforms.uLightPosition.value.push(light.position);
     lampUniforms.uLightDirection.value.push(light.target.position.clone().sub(light.position).normalize());
-    lampUniforms.uLightColor.value.push(light.color.clone().multiplyScalar(light.intensity));
+    const fullColor = light.color.clone().multiplyScalar(light.intensity), full = light.intensity;
+    const uniform = fullColor.clone();
+    lampUniforms.uLightColor.value.push(uniform);
+    dimmers.push((level) => {
+      light.intensity = full * level;
+      uniform.copy(fullColor).multiplyScalar(level);
+    });
 
     const head = new THREE.Group();
     const housing = new THREE.Mesh(new THREE.BoxBufferGeometry(9, 7, 1.6), lib.darkMetal);
@@ -1284,6 +1469,7 @@ const Graphics = (function () {
       bulb.position.set(((i % 3) - 1) * 2.8, i < 3 ? 1.6 : -1.6, 0);
       head.add(bulb);
     }
+    joinParts(head);
     head.position.copy(light.position);
     head.lookAt(light.target.position);
     scene.add(head);
@@ -1557,7 +1743,6 @@ const Graphics = (function () {
         trim: new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 1 }),
         rim: new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.7 }),
         glow: emissiveMaterial(0xffffff, 5),
-        strip: emissiveMaterial(0xffffff, 5),
       };
       paintTeam(player);
     }
@@ -1572,10 +1757,9 @@ const Graphics = (function () {
     colors.trim.color.copy(trim).multiplyScalar(0.7);
     // Dark trim still needs rims that stand out from the tyres
     colors.rim.color.copy(trim).lerp(new THREE.Color(0.55, 0.58, 0.62), 0.35);
-    [colors.glow, colors.strip].forEach((material) => {
-      material.emissive.setHex(paint.glow[0]);
-      material.emissiveIntensity = paint.glow[1];
-    });
+    colors.glow.emissive.setHex(paint.glow[0]);
+    colors.glow.emissiveIntensity = paint.glow[1];
+    paintGoals();
   }
 
   function setPaints(paints) {
@@ -1606,7 +1790,7 @@ const Graphics = (function () {
       g.translate(1.98, i % 2 ? 0.3 : -0.3, 0).rotateY((i / 26) * Math.PI * 2);
       tread.push(g);
     }
-    add(mergeGeometries(tread), lib.rubber);
+    add(mergeGeometries(tread), lib.rubber, true);
     [-1, 1].forEach((side) => {
       for (let i = 0; i < 5; i++) {
         const g = new THREE.BoxBufferGeometry(1.25, 0.14, 0.34);
@@ -1619,6 +1803,7 @@ const Graphics = (function () {
     });
     add(mergeGeometries(spokes), rim);
     add(new THREE.CylinderBufferGeometry(1.36, 1.36, 0.6, 28), lib.darkMetal);
+    joinParts(wheel);
     return wheel;
   }
 
@@ -1626,18 +1811,19 @@ const Graphics = (function () {
   const carVisuals = [];
   const tracked = [];
 
+  const HEADLIGHT = 260;
   function createHeadlight() {
-    const beam = new THREE.SpotLight(0xdce8ff, 260, 90, 0.5, 0.8, 1.35);
+    const beam = new THREE.SpotLight(0xdce8ff, HEADLIGHT, 90, 0.5, 0.8, 1.35);
     beam.target.position.set(-40, -7, 0);
     return beam;
   }
 
   // Attaches the visuals to a robot. After a respawn the same visuals are moved to the
   // new colliders; only the body is built again, and only for another type of car.
-  function dressRobot(number, parts, carId) {
+  function dressRobot(number, parts, carId, size) {
     const player = number - 1, colors = teamColors(player);
     if (!carVisuals[player]) {
-      carVisuals[player] = { wheels: [0, 1, 2, 3].map(() => buildWheel(colors.rim)) };
+      carVisuals[player] = { wheels: [0, 1, 2, 3].map(() => buildWheel(colors.rim)), shownSize: size };
       headlights[player] = createHeadlight();
     }
     const visuals = carVisuals[player];
@@ -1647,18 +1833,34 @@ const Graphics = (function () {
       visuals.carId = carId;
       visuals.body = new THREE.Group();
       model.build(createKit(visuals.body, colors));
+      joinParts(visuals.body);
       beam.position.set(model.beam[0], model.beam[1], 0);
       visuals.body.add(beam, beam.target);
-      visuals.wheels.forEach((wheel) => wheel.scale.set(1, model.wheelWidth, 1));
+      visuals.wheelWidth = model.wheelWidth;
     }
+    visuals.size = size;
+    scaleCar(visuals);
     parts.body.traverse((object) => object._physijs && hideCollider(object));
     parts.body.add(visuals.body);
     [parts.wheel_fl, parts.wheel_fr, parts.wheel_bl, parts.wheel_br].forEach((collider, i) => {
       hideCollider(collider);
       collider.add(visuals.wheels[i]);
     });
-    tracked[number] = { object: parts.body, radius: 8.5 };
+    tracked[number] = { object: parts.body, radius: 8.5 * size };
   }
+  function scaleCar({ body, wheels, wheelWidth, shownSize }) {
+    body.scale.setScalar(shownSize);
+    wheels.forEach((wheel) => wheel.scale.set(shownSize, shownSize * wheelWidth, shownSize));
+  }
+  // A car grows and shrinks smoothly, while its physics changes at once
+  animated.push(() =>
+    carVisuals.forEach((visuals) => {
+      if (visuals.shownSize === visuals.size) return;
+      visuals.shownSize += (visuals.size - visuals.shownSize) * 0.16;
+      if (Math.abs(visuals.size - visuals.shownSize) < 0.004) visuals.shownSize = visuals.size;
+      scaleCar(visuals);
+    })
+  );
 
   // ------------------------------------------------------------------ ball
 
@@ -1728,16 +1930,35 @@ const Graphics = (function () {
     });
   }
 
-  let ballVisual = null;
-  function dressBall(collider) {
-    if (!ballVisual) {
-      ballVisual = new THREE.Mesh(new THREE.SphereBufferGeometry(5, 64, 40), createBallMaterial());
-      ballVisual.castShadow = ballVisual.receiveShadow = true;
+  const ballVisuals = [];
+  let ballMaterial = null;
+  // number: 0 for the match ball, 1 for the extra ball
+  function dressBall(collider, radius, number) {
+    if (!ballVisuals[number]) {
+      if (!ballMaterial) ballMaterial = createBallMaterial();
+      const visual = new THREE.Mesh(new THREE.SphereBufferGeometry(5, 64, 40), ballMaterial);
+      visual.castShadow = visual.receiveShadow = true;
+      ballVisuals[number] = { visual, shown: radius };
     }
+    const ball = ballVisuals[number];
     hideCollider(collider);
-    collider.add(ballVisual);
-    tracked[0] = { object: collider, radius: 5 };
+    collider.add(ball.visual);
+    ball.radius = radius;
+    ball.visual.scale.setScalar(ball.shown / 5);
+    tracked[number ? 3 : 0] = { object: collider, radius };
   }
+  function removeBall(number) {
+    delete tracked[number ? 3 : 0];
+    shared.pushers.value[number ? 3 : 0].set(9999, 0, 9999, 1);
+  }
+  animated.push(() =>
+    ballVisuals.forEach((ball) => {
+      if (ball.shown === ball.radius) return;
+      ball.shown += (ball.radius - ball.shown) * 0.16;
+      if (Math.abs(ball.radius - ball.shown) < 0.02) ball.shown = ball.radius;
+      ball.visual.scale.setScalar(ball.shown / 5);
+    })
+  );
 
   // -------------------------------------------------------------- power-ups
 
@@ -1839,6 +2060,7 @@ const Graphics = (function () {
     const born = time.value, phase = Math.random() * 6;
     let popped = 0;
     const visual = {
+      object: group,
       update(now) {
         const age = now - born;
         // Grows with a small overshoot, then bobs up and down
@@ -1879,12 +2101,37 @@ const Graphics = (function () {
       scene.add(visuals.aura);
       animated.push((now) => {
         const { x, y, z } = tracked[player + 1].object.position;
-        visuals.aura.position.set(x, Math.max(GROUND_Y + 1, y - 3.4), z);
+        visuals.aura.position.set(x, Math.max(GROUND_Y + 1, y - 3.4 * visuals.size), z);
+        visuals.aura.scale.setScalar(visuals.shownSize);
         visuals.aura.material.uniforms.uFade.value = 1.1 + 0.35 * Math.sin(now * 9);
       });
     }
     visuals.aura.visible = Boolean(color);
     if (color) visuals.aura.material.uniforms.uColor.value.set(color).convertSRGBToLinear();
+  }
+
+  // Ring that runs outwards over the grass
+  function createShockwave(x, z, color, reach) {
+    const ring = createGlowRing(1), born = time.value;
+    ring.material.uniforms.uColor.value.set(color).convertSRGBToLinear();
+    ring.position.set(x, GROUND_Y + 1.6, z);
+    scene.add(ring);
+    const wave = {
+      update(now) {
+        const t = (now - born) / 0.55;
+        if (t >= 1) {
+          bubbles.delete(wave);
+          scene.remove(ring);
+          ring.geometry.dispose();
+          ring.material.dispose();
+          return;
+        }
+        ring.scale.setScalar(6 + (reach - 6) * (1 - (1 - t) * (1 - t)));
+        ring.material.uniforms.uFade.value = 2.6 * (1 - t);
+      },
+    };
+    wave.update(born);
+    bubbles.add(wave);
   }
 
   // Block of ice around a car
@@ -1905,8 +2152,8 @@ const Graphics = (function () {
     visuals.body.add(visuals.ice);
   }
 
-  // Glowing hexagons in the colour of the team
-  function dressShield(player, collider) {
+  // Glowing hexagons in the colour of the team, between two bright posts
+  function dressBarrier(player, collider) {
     hideCollider(collider);
     const { width, height } = collider.geometry.parameters;
     const { glow } = teams[player].paint;
@@ -1937,6 +2184,41 @@ const Graphics = (function () {
     );
     pane.layers.set(LAYER_MAIN_ONLY);
     collider.add(pane);
+    [-1, 1].forEach((end) => {
+      const post = new THREE.Mesh(new THREE.BoxBufferGeometry(1, height, 1), teamColors(player).glow);
+      post.position.x = (end * (width - 1)) / 2;
+      collider.add(post);
+    });
+  }
+
+  // Draws every power-up effect behind the loading screen, tiny. Otherwise the
+  // game would freeze for a moment when the first one appears in a match.
+  let warmUp = null;
+  function startWarmUp() {
+    const group = new THREE.Group();
+    const samples = Object.values(POWERS).map((power) => createBubble(power, 0, 0));
+    samples.forEach((bubble) => group.add(bubble.object));
+    const shield = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    dressBarrier(0, shield);
+    group.add(shield);
+    group.scale.setScalar(0.001);
+    group.position.y = 20;
+    group.traverse((object) => (object.frustumCulled = false));
+    scene.add(group);
+    setAura(0, "#ffffff");
+    [0, 1].forEach((player) => setFrozen(player, true));
+    let frames = 0;
+    warmUp = function () {
+      // The sky changes the shaders, so wait for it
+      if (stats.sky && ++frames < 3) return;
+      if (!stats.sky && stats.frames < 600) return;
+      warmUp = null;
+      setAura(0, null);
+      [0, 1].forEach((player) => setFrozen(player, false));
+      // Not disposed: three.js would throw the finished shaders away
+      samples.forEach((bubble) => bubbles.delete(bubble));
+      scene.remove(group);
+    };
   }
 
   // ------------------------------------------------- sky and image lighting
@@ -2127,7 +2409,7 @@ const Graphics = (function () {
     const flat = Object.assign({}, hdr, { depthBuffer: false });
     const isWebGL2 = renderer.capabilities.isWebGL2;
     const sceneTarget = new (isWebGL2 ? THREE.WebGLMultisampleRenderTarget : THREE.WebGLRenderTarget)(4, 4, hdr);
-    if (isWebGL2) sceneTarget.samples = 4;
+    if (isWebGL2) sceneTarget.samples = 2; // FXAA smooths what is left
     const depthTarget = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     depthTarget.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
     const beamsA = new THREE.WebGLRenderTarget(4, 4, flat);
@@ -2187,7 +2469,7 @@ const Graphics = (function () {
     this.setSize = function () {
       const size = renderer.getDrawingBufferSize(new THREE.Vector2());
       const w = size.x, h = size.y, hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
-      const bw = Math.ceil(w / 3), bh = Math.ceil(h / 3);
+      const bw = Math.ceil(w / 4), bh = Math.ceil(h / 4);
       [sceneTarget, combined, graded].forEach((target) => target.setSize(w, h));
       [depthTarget, beamsA, beamsB].forEach((target) => target.setSize(bw, bh));
       reflection.setSize(hw, hh);
@@ -2198,7 +2480,9 @@ const Graphics = (function () {
     };
 
     this.render = function () {
-      renderer.shadowMap.needsUpdate = true; // once per frame, in the first render
+      // Two of the four lamps per frame, in the first render
+      renderer.shadowMap.needsUpdate = true;
+      lamps.forEach(({ shadow }, i) => (shadow.needsUpdate = !shadow.map || i % 2 === stats.frames % 2));
       reflection.render();
 
       const background = scene.overrideMaterial;
@@ -2252,17 +2536,33 @@ const Graphics = (function () {
     pipeline.setSize();
   }
 
-  // Lowers the resolution step by step when the computer cannot keep up
+  // Lowers the resolution step by step when the computer cannot keep up, and
+  // raises it again once there is room, for example after another program closes
+  const MIN_SCALE = 0.6, STEP = 0.88;
+  let smoothTime = 0, patience = 8000, raisedAt = 0;
   function adaptResolution(now) {
     const delta = now - lastFrame;
     lastFrame = now;
     if (delta > 250 || stats.frames < 90) return; // loading, or a background tab
     slowTime += delta;
     if (++slowFrames < 45) return;
+    const elapsed = slowTime;
     stats.fps = Math.round((1000 * slowFrames) / slowTime);
     slowTime = slowFrames = 0;
-    if (QUALITY === "auto" && stats.fps < 50 && stats.resolutionScale > 0.5) {
-      stats.resolutionScale = Math.max(0.5, stats.resolutionScale * 0.85);
+    if (QUALITY !== "auto") return;
+
+    const scale = stats.resolutionScale;
+    smoothTime = stats.fps >= 58 ? smoothTime + elapsed : 0;
+    if (stats.fps < 54 && scale > MIN_SCALE) {
+      // A higher resolution that did not last: wait longer before the next try
+      if (raisedAt && now - raisedAt < 10000) patience = Math.min(120000, patience * 2);
+      raisedAt = 0;
+      stats.resolutionScale = Math.max(MIN_SCALE, scale * STEP);
+      resize();
+    } else if (smoothTime > patience && scale < 1) {
+      smoothTime = 0;
+      raisedAt = now;
+      stats.resolutionScale = Math.min(1, scale / STEP);
       resize();
     }
   }
@@ -2279,10 +2579,16 @@ const Graphics = (function () {
     createBubble,
     setAura,
     setFrozen,
-    dressShield,
+    dressBarrier,
+    removeBall,
+    createShockwave,
+    setGoalOwners,
+    warnGoals,
+    setDark,
     get pipeline() { return pipeline; },
 
     createRenderer() {
+      speedUpLighting();
       renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
       renderer.physicallyCorrectLights = true;
       renderer.autoClear = false;
@@ -2300,6 +2606,7 @@ const Graphics = (function () {
       createSky();
       pipeline = new Pipeline();
       resize();
+      startWarmUp();
       window.addEventListener("resize", resize);
     },
 
@@ -2324,7 +2631,9 @@ const Graphics = (function () {
         const from = lampUniforms.uBeamPosition.value[i].setFromMatrixPosition(beam.matrixWorld);
         lampUniforms.uBeamDirection.value[i].setFromMatrixPosition(beam.target.matrixWorld).sub(from).normalize();
       });
+      setDetail(camera.position.y < 90);
       pipeline.render();
+      if (warmUp) warmUp();
       stats.frames++;
       adaptResolution(now);
     },

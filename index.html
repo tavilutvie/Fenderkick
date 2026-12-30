@@ -137,15 +137,23 @@
                 <div><dt><kbd>M</kbd></dt><dd>Sound on or off</dd></div>
                 <div><dt><kbd>F</kbd></dt><dd>Full screen</dd></div>
             </dl>
-            <div class="help-group">
-                <h3>Power-ups <small>Drive through a bubble to use it</small></h3>
-                <ul class="powers" id="help-powers"></ul>
-            </div>
             <ul class="tips">
+                <li>Drive through a bubble to use the power-up inside.</li>
                 <li>The ball rebounds off the walls, so use them to pass around the other car.</li>
                 <li>Stuck on your roof? The car resets itself after 2 seconds.</li>
                 <li>If time runs out on a draw, the next goal wins.</li>
             </ul>
+            <div class="row">
+                <button type="button" class="button primary" data-action="back" data-autofocus>Back</button>
+                <button type="button" class="button" data-action="powers">Power-ups</button>
+            </div>
+        </section>
+
+        <!-- POWER-UPS -->
+        <section class="screen side wide" data-screen="powers" aria-label="Power-ups" hidden>
+            <h2>Power-ups</h2>
+            <p>Drive through a bubble to use what is inside. The ring under a car shows the newest effect on it.</p>
+            <ul class="powers" id="help-powers"></ul>
             <div class="row"><button type="button" class="button primary" data-action="back" data-autofocus>Back</button></div>
         </section>
 

@@ -38,13 +38,31 @@ Each player also picks one of six colours, which their goal, supporters and scor
 
 Bubbles appear on the pitch during play. Drive through one to use it at once.
 
-| Bubble | |
+| For your car | |
 |---|---|
 | Turbo | Drive much faster for 5 seconds |
+| Giant car | Your car is big and heavy for 8 seconds |
 | Power shot | Your next touch within 10 seconds blasts the ball, helped a little towards the goal |
 | Magnet | Pulls the ball to your car for 5 seconds |
-| Freeze | Stops the other car for 2.5 seconds |
+| Double goal | A goal within 15 seconds counts twice |
+
+| Against the other car | |
+|---|---|
+| Freeze | Stops it for 2.5 seconds |
+| Shrink | Makes it tiny for 8 seconds |
+| Oil | It has little grip for 6 seconds |
+| Crossed wires | Swaps its left and right for 5 seconds |
+| Shockwave | Throws it and the ball away from you |
+
+| Arena | |
+|---|---|
 | Goal shield | Closes your own goal for 8 seconds |
+| Small goal | Makes your own goal much smaller for 12 seconds |
+| Switch goals | Both players defend the opposite goal for 10 seconds |
+| Giant ball | The ball grows for 10 seconds |
+| Extra ball | A second ball that counts as well, for 15 seconds |
+| Swap places | The two cars trade positions |
+| Lights out | Only the headlights stay on for 7 seconds |
 
 They can be switched off when setting up a match.
 

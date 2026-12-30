@@ -103,7 +103,7 @@ const UI = (function () {
     const action = button.dataset.action;
     if (!action) return;
     if (action === "back") back();
-    else if (action === "help" || action === "settings") {
+    else if (["help", "powers", "settings"].includes(action)) {
       if (action === "settings") fillSettings();
       open(action);
     } else if (action === "setup") {
@@ -159,7 +159,7 @@ const UI = (function () {
   // One label for each power, with a bar that runs out. Only shown while it is active.
   const effectLabels = [0, 1].map((player) => {
     const labels = {};
-    Object.keys(POWERS).forEach((id) => {
+    Object.keys(POWERS).filter((id) => POWERS[id].seconds).forEach((id) => {
       const label = document.createElement("div"), bar = document.createElement("i");
       label.className = "effect";
       label.hidden = true;
@@ -358,11 +358,11 @@ const UI = (function () {
   }
 
   let toastTimer = 0;
-  function toast(text) {
+  function toast(text, duration = 1600) {
     $("toast").textContent = text;
     $("toast").hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => ($("toast").hidden = true), 1600);
+    toastTimer = setTimeout(() => ($("toast").hidden = true), duration);
   }
 
   // --------------------------------------------------------------- confetti

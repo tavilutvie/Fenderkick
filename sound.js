@@ -103,11 +103,11 @@ const Sound = (function () {
       tone("sawtooth", 233, 231, 0.12, 1.1);
       tone("sawtooth", 311, 309, 0.1, 1.1);
     },
-    // Bubble pop, then a few notes; freeze goes down, the others go up
-    powerUp(power) {
+    // Bubble pop, then a few notes; they go down for effects on the other car
+    powerUp(hostile) {
       if (!ready()) return;
       tone("sine", 900, 260, 0.2, 0.07);
-      const notes = power === "freeze" ? [1320, 990, 660] : [523, 659, 784, 1047];
+      const notes = hostile ? [1320, 990, 660] : [523, 659, 784, 1047];
       notes.forEach((note, i) => setTimeout(() => tone("triangle", note, note * 0.995, 0.13, 0.16), 60 + i * 65));
     },
     powerShot() {

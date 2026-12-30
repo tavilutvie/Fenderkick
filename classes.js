@@ -13,11 +13,46 @@ const BALL_DRAG = 0.2;
 const BALL_LIMIT = { speed: 120, up: 45 };
 
 class ballWrapper {
-  constructor() {
+  // number: 0 for the match ball, 1 for the extra ball of a power-up
+  constructor(number = 0) {
+    this.number = number;
+    this.radius = 5;
     this.ballObj = {};
     this.createBall();
   }
-  createBall() {
+  remove() {
+    scene.remove(this.ballObj.ballMesh);
+    Graphics.removeBall(this.number);
+  }
+  // Another size, without interrupting its flight
+  resize(radius) {
+    const { position, _physijs } = this.ballObj.ballMesh, velocity = _physijs.linearVelocity.clone();
+    const { halfX, halfZ } = ARENA, room = radius + 2.5;
+    // Never bigger inside a wall or the ground
+    const place = position.clone();
+    if (Math.abs(place.z) < halfZ) {
+      place.x = THREE.MathUtils.clamp(place.x, room - halfX, halfX - room);
+      place.z = THREE.MathUtils.clamp(place.z, room - halfZ, halfZ - room);
+      place.y = Math.max(place.y, radius + 0.6);
+    }
+    this.radius = radius;
+    this.createBall(place);
+    this.launch(velocity);
+  }
+  // Makes room for a car that just changed its size or place
+  moveAwayFrom({ robotObj, size }) {
+    const ball = this.ballObj.ballMesh, car = robotObj.body.position;
+    const away = ball.position.clone().sub(car).setY(0), room = 11 * size + this.radius;
+    if (away.length() > room || ball.position.y > 12 * size + this.radius) return;
+    if (away.length() < 0.1) away.set(0, 0, 1);
+    // Towards the middle if there is a wall in the way
+    const place = car.clone().addScaledVector(away.normalize(), room);
+    if (Math.abs(place.x) > ARENA.halfX - this.radius - 2) place.x = car.x - away.x * room;
+    if (Math.abs(place.z) > ARENA.halfZ - this.radius - 2) place.z = car.z - away.z * room;
+    ball.position.set(place.x, Math.max(ball.position.y, this.radius + 0.6), place.z);
+    ball.__dirtyPosition = true;
+  }
+  createBall(position = { x: 0, y: 20 + this.radius, z: 0 }) {
     if (this.ballObj.ballMesh) scene.remove(this.ballObj.ballMesh);
     this.ballObj.ball_material = Physijs.createMaterial(
       new THREE.MeshBasicMaterial(),
@@ -25,15 +60,14 @@ class ballWrapper {
       1
     );
     this.ballObj.ballMesh = new Physijs.SphereMesh(
-      new THREE.SphereGeometry(5, 18, 20),
+      new THREE.SphereGeometry(this.radius, 18, 20),
       this.ballObj.ball_material,
       1 // mass
     );
-    this.ballObj.ballMesh.position.x = 0;
-    this.ballObj.ballMesh.position.y = 25;
+    this.ballObj.ballMesh.position.set(position.x, position.y, position.z);
     scene.add(this.ballObj.ballMesh);
     this.ballObj.ballMesh.setDamping(BALL_DRAG, BALL_DRAG);
-    Graphics.dressBall(this.ballObj.ballMesh);
+    Graphics.dressBall(this.ballObj.ballMesh, this.radius, this.number);
 
     this.recentVelocities = [];
     this.staleReports = 0;
@@ -92,7 +126,7 @@ class ballWrapper {
     ball.setLinearVelocity(outgoing);
     if (this.onBounce) this.onBounce(speed);
     // Match the spin to the new direction, or the old spin drags the ball back
-    ball.setAngularVelocity(new THREE.Vector3(outgoing.z / 5, 0, -outgoing.x / 5));
+    ball.setAngularVelocity(new THREE.Vector3(outgoing.z / this.radius, 0, -outgoing.x / this.radius));
     this.recentVelocities = [outgoing];
     this.staleReports = 4;
   }
@@ -135,12 +169,46 @@ class robotWrapper {
     this.inputEnabled = false;
     this.frozen = false; // see powerups.js
     this.turbo = false;
+    this.crossed = false; // left and right swapped
+    this.size = 1;
+    this.grip = 1; // factor on the grip of the tyres
     this.spawn = [rbx, rby, rbz];
     this.createRobot(rbx, rby, rbz);
   }
+  // Height of the body above the ground plane while the car stands on its wheels
+  get rideHeight() {
+    return 0.5 + 4.5 * this.size;
+  }
+  // Mass and motor strength follow the size
+  get massFactor() {
+    return this.size * this.size;
+  }
   // Puts the car back at its starting place, facing the target
   respawn(target) {
-    this.createRobot(...this.spawn, target);
+    this.createRobot(this.spawn[0], this.rideHeight, this.spawn[2], target);
+  }
+  // Changes the car during play. It keeps its direction, and its speed unless stop is set.
+  rebuild({ size = this.size, grip = this.grip, position, stop }) {
+    const { body } = this.robotObj, forward = this.forward();
+    const velocity = body._physijs.linearVelocity.clone(), from = position || body.position;
+    this.size = size;
+    this.grip = grip;
+    // From the middle of the car to its furthest corner
+    const reach = (CARS[this.carId].towBar ? 14 : 11) * size + 3;
+    const roomX = ARENA.halfX - reach, roomZ = ARENA.halfZ - reach;
+    const x = THREE.MathUtils.clamp(from.x, -roomX, roomX), z = THREE.MathUtils.clamp(from.z, -roomZ, roomZ);
+    this.createRobot(x, Math.max(this.rideHeight, from.y), z, { x: x + forward.x * 10, z: z + forward.z * 10 });
+    if (!stop && !this.frozen) this.setVelocity(velocity);
+  }
+  setVelocity(velocity) {
+    ["body", "wheel_fl", "wheel_fr", "wheel_bl", "wheel_br"].forEach((name) =>
+      this.robotObj[name].setLinearVelocity(velocity)
+    );
+  }
+  // A sudden push, the same for heavy and light cars
+  knock(change) {
+    if (this.frozen) return;
+    this.setVelocity(this.robotObj.body._physijs.linearVelocity.clone().add(change));
   }
   changeCar(carId) {
     if (carId === this.carId) return;
@@ -161,7 +229,11 @@ class robotWrapper {
     if (forward > 0) this.drive(drive.forwardSpeed * boost);
     else if (forward < 0) this.drive(-drive.reverseSpeed * boost);
     else this.brake();
-    this.steer(pressed("left") - pressed("right"));
+    this.steer((pressed("left") - pressed("right")) * (this.crossed ? -1 : 1));
+  }
+  setCrossed(on) {
+    this.crossed = on;
+    this.applyInput();
   }
   setTurbo(on) {
     this.turbo = on;
@@ -190,9 +262,9 @@ class robotWrapper {
     const direction = (this.held.has("up") ? 1 : 0) - (this.held.has("down") ? 1 : 0);
     const { body } = this.robotObj, forward = this.forward();
     const limit = CARS[this.carId].drive.forwardSpeed * 2 * TURBO.speed;
-    if (!direction || !this.inputEnabled || this.frozen || body.position.y > 8) return;
+    if (!direction || !this.inputEnabled || this.frozen || body.position.y > this.rideHeight + 3) return;
     if (body._physijs.linearVelocity.dot(forward) * direction > limit) return;
-    body.applyCentralImpulse(forward.multiplyScalar(direction * TURBO.push * (CARS[this.carId].mass + 3200)));
+    body.applyCentralImpulse(forward.multiplyScalar(direction * TURBO.push * (CARS[this.carId].mass + 3200) * this.massFactor));
   }
   // Turns the rear wheels at the given speed; negative is backwards
   drive(speed) {
@@ -202,6 +274,9 @@ class robotWrapper {
     this.setRearMotors(0, CARS[this.carId].drive.brakeForce);
   }
   setRearMotors(speed, force) {
+    // Bigger wheels turn slower at the same speed, and need more strength
+    speed /= this.size;
+    force *= this.massFactor * this.size;
     [this.robotObj.wheel_bl_constraint, this.robotObj.wheel_br_constraint].forEach((constraint) => {
       constraint.configureAngularMotor(2, 1, 0, speed, force);
       constraint.enableAngularMotor(2);
@@ -212,7 +287,7 @@ class robotWrapper {
     const { maxSteer, steerSpeed, steerForce } = CARS[this.carId].drive;
     const limit = direction === 0 ? 0 : maxSteer;
     [this.robotObj.wheel_fl_constraint, this.robotObj.wheel_fr_constraint].forEach((constraint) => {
-      constraint.configureAngularMotor(1, -limit, limit, direction * steerSpeed, steerForce);
+      constraint.configureAngularMotor(1, -limit, limit, direction * steerSpeed, steerForce * this.massFactor * this.size);
       if (direction === 0) constraint.disableAngularMotor(1);
       else constraint.enableAngularMotor(1);
     });
@@ -242,8 +317,8 @@ class robotWrapper {
   createRobot(rbx, rby, rbz, target = { x: 0, z: 0 }) {
     if (this.robotObj.body) this.removeRobot();
     this.overturnedSince = null;
-    const car = CARS[this.carId];
-    const [length, height, width] = car.body;
+    const car = CARS[this.carId], { size } = this;
+    const [length, height, width] = car.body.map((side) => side * size), mass = car.mass * this.massFactor;
     // The front of the car is its -x side
     const heading = new THREE.Quaternion().setFromAxisAngle(
       new THREE.Vector3(0, 1, 0),
@@ -257,15 +332,15 @@ class robotWrapper {
 
     let wheel_material = Physijs.createMaterial(
       new THREE.MeshBasicMaterial(),
-      car.grip,
+      car.grip * this.grip,
       0.2
     );
-    let wheel_geometry = new THREE.CylinderGeometry(2, 2, 1, 20);
+    let wheel_geometry = new THREE.CylinderGeometry(2 * size, 2 * size, size, 20);
     // ROBOT BODY
     this.robotObj.body = new Physijs.BoxMesh(
       new THREE.BoxGeometry(length, height, width),
       robot_material,
-      car.mass
+      mass
     );
     this.robotObj.body.position.set(rbx, rby, rbz);
     this.robotObj.body.quaternion.copy(heading);
@@ -273,23 +348,23 @@ class robotWrapper {
 
     // ROBOT Tail
     if (car.towBar) {
-      const tail = new Physijs.BoxMesh(new THREE.BoxGeometry(7, 1, 1), robot_material, car.mass);
-      tail.position.x = 10;
+      const tail = new Physijs.BoxMesh(new THREE.BoxGeometry(7 * size, size, size), robot_material, mass);
+      tail.position.x = 10 * size;
       this.robotObj.body.add(tail);
     }
 
     // ROBOT TOP
-    const cabin = new Physijs.BoxMesh(new THREE.BoxGeometry(...car.cabin.size), robot_material, car.mass);
-    cabin.position.set(car.cabin.x, (height + car.cabin.size[1]) / 2, 0);
+    const cabin = new Physijs.BoxMesh(new THREE.BoxGeometry(...car.cabin.size.map((side) => side * size)), robot_material, mass);
+    cabin.position.set(car.cabin.x * size, (height + car.cabin.size[1] * size) / 2, 0);
     // The rover's cabin floats 1 above the body, as it always did
-    if (car.towBar) cabin.position.y += 1;
+    if (car.towBar) cabin.position.y += size;
     this.robotObj.body.add(cabin);
 
     // robot BODY FRONT, rounded
     const front = new Physijs.CylinderMesh(
       new THREE.CylinderGeometry(height / 2, height / 2, width, 10, 10, false, Math.PI, Math.PI),
       robot_material,
-      200 // mass
+      200 * this.massFactor // mass
     );
     front.position.x = -length / 2;
     front.rotation.x = Math.PI / 2;
@@ -299,8 +374,8 @@ class robotWrapper {
   scene.add(this.robotObj.body);
 
     const createWheel = (name, x, z, steering) => {
-      const wheel = new Physijs.CylinderMesh(wheel_geometry, wheel_material, 800);
-      const position = new THREE.Vector3(x, -rby / 2, z)
+      const wheel = new Physijs.CylinderMesh(wheel_geometry, wheel_material, 800 * this.massFactor);
+      const position = new THREE.Vector3(x, -2.5, z).multiplyScalar(size)
         .applyQuaternion(heading)
         .add(this.robotObj.body.position);
       wheel.position.copy(position);
@@ -328,7 +403,7 @@ class robotWrapper {
       this.robotObj[name].robot = this;
     });
     this.applyInput();
-    Graphics.dressRobot(this.robotNumber, this.robotObj, this.carId);
+    Graphics.dressRobot(this.robotNumber, this.robotObj, this.carId, size);
   }
 }
 

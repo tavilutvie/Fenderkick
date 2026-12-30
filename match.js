@@ -122,17 +122,8 @@ class Match {
     this.powers = new PowerUps(robots, ball);
     this.reset();
 
-    ball.onTouch = (robot, speed) => {
-      Sound.hit(speed / 90);
-      if (this.state !== "playing") return;
-      const player = robots.indexOf(robot);
-      // A push is one touch, not one per physics step
-      if (this.lastTouch !== player || this.clock - this.touchTime > 0.4) this.stats[player].touches++;
-      this.lastTouch = player;
-      this.touchTime = this.clock;
-      this.powers.touch(player);
-    };
-    ball.onBounce = (speed) => Sound.hit(speed / 130);
+    this.watch(ball);
+    this.powers.onNewBall = (extraBall) => this.watch(extraBall);
 
     UI.connect({
       start: () => this.start(),
@@ -161,6 +152,22 @@ class Match {
     });
     window.addEventListener("blur", () => this.pause());
     document.addEventListener("visibilitychange", () => document.hidden && this.pause());
+  }
+
+  // Counts the touches of a ball and makes its sounds
+  watch(ball) {
+    ball.onTouch = (robot, speed) => {
+      Sound.hit(speed / 90);
+      if (this.state !== "playing") return;
+      const player = this.robots.indexOf(robot);
+      // A push is one touch, not one per physics step
+      if (this.lastTouch !== player || this.clock - this.touchTime > 0.4) this.stats[player].touches++;
+      this.lastTouch = player;
+      this.touchTime = this.clock;
+      this.touchedBall = ball;
+      this.powers.touch(player, ball);
+    };
+    ball.onBounce = (speed) => Sound.hit(speed / 130);
   }
 
   reset() {
@@ -278,13 +285,13 @@ class Match {
 
   goal(team) {
     const conceded = 1 - team;
-    const own = this.lastTouch === conceded;
-    this.score[team]++;
+    const own = this.lastTouch === conceded, double = Boolean(this.powers.active[team].double);
+    this.score[team] += double ? 2 : 1;
     this.goals.push({ team, own, time: this.clock, score: this.score.slice() });
     this.setState("goal");
     UI.setScore(this.score, team);
     UI.banner(
-      own ? "Own goal" : "Goal",
+      double ? "Double goal" : own ? "Own goal" : "Goal",
       own
         ? `${this.names[conceded]} put it in their own net`
         : `${this.names[team]} scores after ${UI.formatTime(this.clock)}`,
@@ -406,11 +413,10 @@ class Match {
   }
 
   physicsStep() {
-    const { ball } = this;
-    ball.rememberVelocity();
-    this.robots.forEach((robot) => gameController.checkRobotPosition(robot, ball));
+    const { balls } = this.powers;
+    balls.forEach((ball) => ball.rememberVelocity());
+    this.robots.forEach((robot) => gameController.checkRobotPosition(robot, this.ball));
 
-    const position = ball.ballObj.ballMesh.position;
     if (this.state === "playing") {
       this.powers.physicsStep();
       this.robots.forEach((robot, i) => {
@@ -418,18 +424,21 @@ class Match {
         this.stats[i].topSpeed = Math.max(this.stats[i].topSpeed, Math.hypot(x, z));
       });
       if (this.lastTouch !== null && this.clock - this.touchTime < 0.5) {
-        const shot = Math.min(BALL_LIMIT.speed, ball.ballObj.ballMesh._physijs.linearVelocity.length());
+        const shot = Math.min(BALL_LIMIT.speed, this.touchedBall.ballObj.ballMesh._physijs.linearVelocity.length());
         const stats = this.stats[this.lastTouch];
         stats.hardestShot = Math.max(stats.hardestShot, shot);
       }
-      if (position.y < 0) {
-        // The ball drops below the pitch only behind a goal line
-        if (Math.abs(position.x) < ARENA.goalHalf + 4) this.goal(position.z < 0 ? 0 : 1);
-        else {
-          ball.createBall();
-          UI.toast("Out of play. New ball.");
-        }
+    }
+    balls.forEach((ball) => {
+      const { x, y, z } = ball.ballObj.ballMesh.position;
+      if (y > 0 || this.state === "goal") return;
+      // The ball drops below the pitch only behind a goal line
+      if (this.state === "playing" && Math.abs(x) < ARENA.goalHalf + 4) {
+        this.goal(this.powers.goalSide(0) === Math.sign(z) ? 1 : 0);
+        return;
       }
-    } else if (this.state !== "goal" && position.y < 0) ball.createBall();
+      ball.createBall();
+      if (this.state === "playing") UI.toast("Out of play. New ball.");
+    });
   }
 }

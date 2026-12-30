@@ -635,15 +635,6 @@ legend,
     background: var(--power);
     transform-origin: left;
 }
-.help-group {
-    display: grid;
-    gap: 0.6rem;
-}
-.help-group small {
-    margin-left: 0.5rem;
-    font: 400 0.92rem "Saira", system-ui, sans-serif;
-    color: var(--muted);
-}
 /* The longest screen: closer together, so that it needs no scrolling */
 [data-screen="help"] {
     gap: 0.9rem;
@@ -664,7 +655,7 @@ legend,
     list-style: none;
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 0.45rem 1.5rem;
+    gap: 0.6rem 1.5rem;
     font-size: 0.92rem;
     color: var(--muted);
 }
