@@ -1,0 +1,30 @@
+// Preferences that survive a reload
+const Settings = (function () {
+  const KEY = "fenderkick";
+  const values = {
+    volume: 60, // 0 - 100
+    view: 1, // camera at kickoff, 1 - 4
+    quality: "auto", // auto, high, low
+    names: ["", ""],
+    cars: ["rover", "rover"], // see garage.js
+    paints: ["yellow", "red"],
+    goals: 5,
+    minutes: 0, // 0 = no time limit
+  };
+  try {
+    Object.assign(values, JSON.parse(localStorage.getItem(KEY)));
+  } catch (error) {
+    // Storage is blocked or damaged: play with the defaults
+  }
+  return {
+    get: (name) => values[name],
+    set(name, value) {
+      values[name] = value;
+      try {
+        localStorage.setItem(KEY, JSON.stringify(values));
+      } catch (error) {
+        // The setting still works until the page is closed
+      }
+    },
+  };
+})();

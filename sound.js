@@ -1,0 +1,111 @@
+// All sounds are synthesised, so there are no audio files to load.
+// Browsers only allow sound after a click or key press, hence unlock().
+const Sound = (function () {
+  let context = null, master = null, crowd = null, noise = null;
+
+  function unlock() {
+    if (context) {
+      if (context.state === "suspended") context.resume();
+      return;
+    }
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    context = new AudioContext();
+    master = context.createGain();
+    master.connect(context.destination);
+    applyVolume();
+
+    noise = context.createBuffer(1, context.sampleRate * 3, context.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+    // Murmur of the crowd: looped noise in the range of distant voices
+    crowd = context.createGain();
+    crowd.gain.value = 0;
+    playNoise(crowd, 520, 0.6, true);
+    crowd.connect(master);
+  }
+
+  function playNoise(output, frequency, q, loop) {
+    const source = context.createBufferSource();
+    source.buffer = noise;
+    source.loop = Boolean(loop);
+    const filter = context.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    source.connect(filter).connect(output);
+    source.start(0, Math.random() * 2);
+    return source;
+  }
+
+  // Volume envelope that starts now and fades out
+  function envelope(peak, attack, length) {
+    const gain = context.createGain(), now = context.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(peak, now + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + length);
+    gain.connect(master);
+    return gain;
+  }
+
+  function tone(type, from, to, peak, length) {
+    const oscillator = context.createOscillator(), now = context.currentTime;
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(from, now);
+    oscillator.frequency.exponentialRampToValueAtTime(to, now + length);
+    oscillator.connect(envelope(peak, 0.005, length));
+    oscillator.start(now);
+    oscillator.stop(now + length);
+  }
+
+  function applyVolume() {
+    if (master) master.gain.value = Math.pow(Settings.get("volume") / 100, 1.6);
+  }
+
+  const ready = () => context && context.state === "running";
+  let lastHit = 0, volumeBeforeMute = 60;
+
+  return {
+    unlock,
+    applyVolume,
+    toggleMute() {
+      const volume = Settings.get("volume");
+      if (volume > 0) volumeBeforeMute = volume;
+      Settings.set("volume", volume > 0 ? 0 : volumeBeforeMute);
+      applyVolume();
+      return volume === 0;
+    },
+    move() { if (ready()) tone("triangle", 520, 480, 0.06, 0.05); },
+    select() { if (ready()) tone("triangle", 440, 760, 0.14, 0.11); },
+    count() { if (ready()) tone("square", 440, 438, 0.08, 0.16); },
+    go() { if (ready()) tone("square", 880, 876, 0.11, 0.45); },
+    whistle(times) {
+      if (!ready()) return;
+      for (let i = 0; i < times; i++) {
+        setTimeout(() => {
+          tone("sine", 2350, 2280, 0.12, 0.34);
+          tone("sine", 2480, 2420, 0.09, 0.34);
+        }, i * 420);
+      }
+    },
+    // strength: 0 - 1
+    hit(strength) {
+      if (!ready() || context.currentTime - lastHit < 0.06) return;
+      lastHit = context.currentTime;
+      const volume = 0.08 + Math.min(1, strength) * 0.5;
+      tone("sine", 190, 60, volume, 0.18);
+      playNoise(envelope(volume * 0.5, 0.002, 0.07), 1400, 0.8).stop(context.currentTime + 0.1);
+    },
+    goal() {
+      if (!ready()) return;
+      playNoise(envelope(1.6, 0.35, 2.9), 750, 0.5).stop(context.currentTime + 3);
+      tone("sawtooth", 233, 231, 0.12, 1.1);
+      tone("sawtooth", 311, 309, 0.1, 1.1);
+    },
+    // How loud the crowd is in the background, 0 - 1
+    crowd(level) {
+      if (crowd) crowd.gain.setTargetAtTime(level * 0.22, context.currentTime, 0.6);
+    },
+  };
+})();

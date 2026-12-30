@@ -4,32 +4,17 @@ let render,
   renderer,
   scene,
   light,
-  scoreOneTwo = [0, 0];
+  match;
 
 let firstCamera, secondCamera, thirdCamera, fourthCamera;
 
 function sceneInit() {
-  renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setClearColor("#e5e5e5");
+  renderer = Graphics.createRenderer();
   document.body.appendChild(renderer.domElement);
 
   scene = new Physijs.Scene();
+  Graphics.setScene(scene);
   scene.setGravity(new THREE.Vector3(0, -100, 0));
-  const coordinates = {
-    'firstCoordinate': [350, 200, 0],
-    'secondCoordinate': [0, 200, -350],
-    'thirdCoordinate': [-350, 200, 0],
-    'fourthCoordinate': [0, 200, 350],
-  }
-  scene.addEventListener("update", function () {
-    scene.simulate(undefined, 2);
-    gameController.checkRobotPosition(robot1);
-    gameController.checkRobotPosition(robot2);
-    gameController.checkBallPosition(ball1);
-    gameController.endGame();
-  });
-  
   // camera = new THREE.PerspectiveCamera(
     //   35,
     //   window.innerWidth / window.innerHeight,
@@ -40,7 +25,6 @@ function sceneInit() {
     // camera.lookAt(scene.position);
     // camera.far = 10000000000;
     firstCamera = new cameraWrapper(350, 200, 0, null, scene, 1);
-    gameController.cameraControlsInit(firstCamera.camera, 4, coordinates, scene);
     // secondCamera = new cameraWrapper(0, 200,  -250, null, scene, 2);
     // thirdCamera = new cameraWrapper(-300, 100, 0, null, scene, 3);
     // fourthCamera = new cameraWrapper(0, 200, 250, null, scene, 4);
@@ -62,15 +46,12 @@ function sceneInit() {
     // secondLight.addSpotLightHelper();
     // thirdLight.addSpotLightHelper();
     // fourthLight.addSpotLightHelper();
-  // SKYBOX
-  const skybox = new skyboxWrapper("skybox", true);
-
   // GROUND
   // initGroundsTemp();
   const groundObj = new levelGeometry();
 
-  const robot1 = new robotWrapper(0, 5, 50, 0xf6cb1c, 1);
-  const robot2 = new robotWrapper(0, 5, -50, 0xc74b0e, 2);
+  const robot1 = new robotWrapper(0, 5, 50, playerLook(0).carId, 1);
+  const robot2 = new robotWrapper(0, 5, -50, playerLook(1).carId, 2);
 
   // MOVEMENT
   gameController.robotControlsInit(robot1);
@@ -122,14 +103,47 @@ function sceneInit() {
   // const cameraFolder = gui.addFolder("Camera");
   // cameraFolder.add(camera.position, "z", 0, 10);
   // cameraFolder.open();
+  // SKY, REFLECTIONS AND POST PROCESSING
+  Graphics.start(firstCamera.camera);
+
+  match = new Match([robot1, robot2], ball1, firstCamera.camera);
+  scene.addEventListener("update", function () {
+    if (!match.physicsPaused) scene.simulate(undefined, 2);
+    match.physicsStep();
+  });
+
   requestAnimationFrame(render);
   scene.simulate();
 }
 
-render = function () {
+let lastTime = 0;
+render = function (now) {
   requestAnimationFrame(render);
-  renderer.render(scene, firstCamera.camera);
-  // controls.update(3);
+  // Long gaps (a hidden tab) must not make the match clock jump
+  const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+  lastTime = now;
+  if (match.state === "loading" && loadingDone && Graphics.stats.frames > 5) {
+    match.toMenu();
+    UI.loaded();
+  }
+  match.tick(dt);
+  Graphics.render(now);
 };
 
-window.onload = sceneInit();
+// LOADING
+let loadingDone = false;
+if (window.THREE && window.Physijs) {
+  THREE.DefaultLoadingManager.onProgress = (url, loaded, total) => UI.loading(loaded / total);
+  THREE.DefaultLoadingManager.onLoad = () => (loadingDone = true);
+}
+window.addEventListener("load", function () {
+  // The pause lets the browser draw the loading screen before the heavy work
+  setTimeout(function () {
+    try {
+      sceneInit();
+    } catch (error) {
+      console.error(error);
+      UI.fatal("The 3D graphics could not start. Update your browser, or turn on hardware acceleration in its settings, then reload.");
+    }
+  }, 60);
+});

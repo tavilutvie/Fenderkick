@@ -1,127 +1,867 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@300;400&display=swap');
+:root {
+    --night: #070b14;
+    --panel: rgba(8, 13, 24, 0.86);
+    --line: rgba(190, 210, 255, 0.16);
+    --text: #f1f4fb;
+    --muted: #aab5ca;
+    --flood: #fdf3df; /* floodlight white: focus and main actions */
+    --ink: #0a0e18;
+    --yellow: #f6b40c;
+    --red: #e2411a;
+    --display: "Saira Condensed", "Arial Narrow", sans-serif;
+    font-size: clamp(14px, 0.55vw + 0.55vh + 5px, 21px);
+}
 
 * {
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+}
+[hidden] {
+    display: none !important;
+}
+html,
+body {
+    height: 100%;
     overflow: hidden;
-    font-family: 'Roboto', sans-serif;
+    background: var(--night);
 }
-
-.wrapper {
+body {
+    color: var(--text);
+    font: 400 1rem/1.45 "Saira", system-ui, sans-serif;
+}
+body > canvas {
+    position: fixed;
+    inset: 0;
+    display: block;
+}
+button,
+input {
+    font: inherit;
+    color: inherit;
+}
+button {
+    cursor: pointer;
+}
+.visually-hidden {
     position: absolute;
-    left: auto;
-    right: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    left: 0;
-    right: 0;
-    margin-left: auto;
-    margin-right: auto;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
 }
 
-.heading {
-    margin: 5% 0 2rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+/* ---------- Text ---------- */
+h2 {
+    font: 800 3rem/1 var(--display);
+}
+h3 {
+    font: 600 1.35rem/1.1 var(--display);
+}
+.game-title {
+    font: 800 6.5rem/0.82 var(--display);
+    letter-spacing: -0.01em;
+    text-transform: uppercase;
+}
+.lead {
+    font-size: 1.1rem;
+    color: var(--muted);
+}
+.hint,
+.footnote,
+.tips {
+    font-size: 0.92rem;
+    color: var(--muted);
+}
+.warning {
+    padding: 0.7rem 0.9rem;
+    border-left: 4px solid var(--yellow);
+    background: rgba(246, 180, 12, 0.12);
+}
+kbd {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.75em;
+    height: 1.75em;
+    padding: 0 0.45em;
+    border: 1px solid rgba(220, 230, 255, 0.4);
+    border-bottom-width: 3px;
+    border-radius: 0.35em;
+    background: rgba(20, 28, 46, 0.9);
+    color: var(--text);
+    font: 600 0.85em/1 "Saira", sans-serif;
 }
 
-.title {
-    font-size: 3rem;
-    font-weight: 400;
-    margin-bottom: 0.5rem;
-    left: 4rem;
-    height: auto;
-    z-index: 2;
-    position: absolute;
-}
-
-
-.guide {
-    font-weight: 300;
-    opacity: 0.5;
-    top: 5rem;
-    left: 5rem;
-    height: auto;
-    z-index: 2;
-    position: absolute;
-}
-
-.read-disclaimer {
-    margin-top: 2rem;
-    color: #ff4242;
-    font-size: 2rem;
-    font-weight: 400;
-    
-}
-
-.commands {
+/* ---------- Loading ---------- */
+.loading {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
     display: grid;
-    grid-template-columns: repeat(3, 4.1rem);
-    grid-template-rows: repeat(2, 4.1rem);
-    grid-gap: 0.5rem;
-    top: 8rem;
-    left: 4rem;
-    height: auto;
-    z-index: 2;
-    font-weight: 300;
-    position: absolute;
-    left: 10;
+    align-content: center;
+    justify-items: center;
+    gap: 1.2rem;
+    padding: 2rem;
+    text-align: center;
+    background: var(--night);
+    transition: opacity 0.7s;
+}
+.loading.done {
+    opacity: 0;
+    pointer-events: none;
+}
+.loading-title {
+    font: 800 4rem/1 var(--display);
+    text-transform: uppercase;
+}
+.loading-track {
+    width: min(24rem, 80vw);
+    height: 0.4rem;
+    background: rgba(255, 255, 255, 0.12);
+}
+.loading-bar {
+    width: 100%;
+    height: 100%;
+    transform: scaleX(0);
+    transform-origin: left;
+    background: linear-gradient(90deg, var(--yellow), var(--red));
+    transition: transform 0.25s;
+}
+.loading p {
+    max-width: 34rem;
+    color: var(--muted);
 }
 
-.commands-button {
-    width: 95%;
-    height: 95%;
-    background-color: #f5f5f5;
-    border: 1px solid #333333;
-    box-shadow: 1px 1px #333333;
-    border-radius: 0.5rem;
+/* ---------- Screens ---------- */
+.screen {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
     display: flex;
     flex-direction: column;
+    gap: 1.4rem;
+    padding: clamp(1.5rem, 6vh, 4.5rem) clamp(1.25rem, 5vw, 5.5rem);
+    overflow-y: auto;
+    /* Dark behind the text, clear over the pitch */
+    background: linear-gradient(90deg, rgba(5, 8, 16, 0.96) 0, rgba(5, 8, 16, 0.88) 26rem, rgba(5, 8, 16, 0) 52rem);
+}
+.screen.wide {
+    background: linear-gradient(90deg, rgba(5, 8, 16, 0.97) 0, rgba(5, 8, 16, 0.92) 40rem, rgba(5, 8, 16, 0) 66rem);
+}
+.screen > * {
+    flex: none;
+    width: 100%;
+    max-width: 24rem;
+}
+.screen.wide > * {
+    max-width: 36rem;
+}
+.screen > :first-child {
+    margin-top: auto;
+}
+.screen > :last-child {
+    margin-bottom: auto;
+}
+.screen form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.4rem;
+}
+
+/* ---------- Menus and buttons ---------- */
+.menu {
+    display: grid;
+}
+.menu button {
+    position: relative;
+    padding: 0.5rem 1rem 0.55rem;
+    border: 0;
+    background: none;
+    text-align: left;
+    font: 600 1.75rem/1.2 var(--display);
+}
+.menu button:focus {
+    outline: none;
+    color: var(--ink);
+    background: var(--flood);
+}
+.button {
+    padding: 0.7rem 1.4rem;
+    border: 2px solid var(--line);
+    border-radius: 0.3rem;
+    background: rgba(20, 28, 46, 0.8);
+    font: 600 1.3rem/1.15 var(--display);
+}
+.button:hover {
+    border-color: rgba(253, 243, 223, 0.7);
+}
+.button.primary {
+    border-color: var(--flood);
+    color: var(--ink);
+    background: var(--flood);
+}
+.button.danger {
+    border-color: var(--red);
+    background: #a92a0c;
+}
+:focus-visible {
+    outline: 3px solid var(--flood);
+    outline-offset: 3px;
+}
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+.footnote {
+    display: flex;
     align-items: center;
+    gap: 0.4rem;
+}
+.footnote kbd + kbd {
+    margin-right: 0.2rem;
+}
+.footnote kbd:last-of-type {
+    margin-left: 1rem;
+}
+
+/* ---------- Form controls ---------- */
+fieldset {
+    border: 0;
+}
+legend,
+.slider label,
+.player label {
+    margin-bottom: 0.45rem;
+    font-weight: 500;
+}
+.segmented {
+    display: flex;
+    flex-wrap: wrap;
+}
+.segmented legend {
+    float: left;
+    width: 100%;
+}
+.segmented label {
+    flex: 1;
+    position: relative;
+    cursor: pointer;
+}
+.segmented input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.segmented span {
+    display: block;
+    padding: 0.5rem 0.6rem;
+    border: 2px solid var(--line);
+    margin-right: -2px;
+    text-align: center;
+    font: 600 1.25rem/1.2 var(--display);
+    background: rgba(20, 28, 46, 0.7);
+}
+.segmented label:hover span {
+    background: rgba(50, 62, 92, 0.8);
+}
+.segmented input:checked + span {
+    color: var(--ink);
+    background: var(--flood);
+    border-color: var(--flood);
+}
+.segmented input:focus-visible + span {
+    position: relative;
+    z-index: 1;
+    outline: 3px solid var(--flood);
+    outline-offset: 3px;
+}
+.slider {
+    display: grid;
+    grid-template-columns: 1fr auto;
+}
+.slider input {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 1.8rem;
+    accent-color: var(--flood);
+    cursor: pointer;
+}
+.slider output {
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
+/* ---------- Players and their keys ---------- */
+/* ui.js sets the colours that the players chose */
+.team-0 {
+    --team: var(--team-0);
+    --team-text: var(--team-0-text);
+    --team-solid: var(--team-0-solid);
+    --team-ink: var(--team-0-ink);
+}
+.team-1 {
+    --team: var(--team-1);
+    --team-text: var(--team-1-text);
+    --team-solid: var(--team-1-solid);
+    --team-ink: var(--team-1-ink);
+}
+.players {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+.player {
+    display: grid;
+    align-content: start;
+    gap: 0.6rem;
+    padding: 1rem;
+    border-top: 5px solid var(--team);
+    background: rgba(20, 28, 46, 0.75);
+}
+.player label {
+    margin: 0;
+}
+.player input {
+    width: 100%;
+    padding: 0.35rem 0.6rem;
+    border: 2px solid var(--line);
+    border-radius: 0.3rem;
+    background: rgba(5, 8, 16, 0.7);
+    font: 600 1.4rem/1.3 var(--display);
+}
+.player input:focus {
+    outline: none;
+    border-color: var(--flood);
+}
+.player p {
+    font-size: 0.92rem;
+    color: var(--muted);
+}
+.rules {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+/* Car and colour choice */
+.cars {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+}
+.cars label,
+.paints label {
+    position: relative;
+    cursor: pointer;
+}
+.cars input,
+.paints input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.cars label > span {
+    display: grid;
+    justify-items: center;
+    padding: 0.45rem 0.3rem 0.35rem;
+    border: 2px solid var(--line);
+    border-radius: 0.3rem;
+    background: rgba(5, 8, 16, 0.55);
+    font: 600 1.15rem/1.15 var(--display);
+}
+.cars svg {
+    width: 4.6rem;
+    fill: var(--muted);
+}
+.cars label:hover > span {
+    background: rgba(50, 62, 92, 0.8);
+}
+.cars input:checked + span {
+    border-color: var(--team);
+    background: rgba(50, 62, 92, 0.6);
+}
+.cars input:checked + span svg {
+    fill: var(--team);
+}
+.cars input:focus-visible + span,
+.paints input:focus-visible + span {
+    outline: 3px solid var(--flood);
+    outline-offset: 2px;
+}
+.car-info {
+    display: grid;
+    gap: 0.3rem;
+    font-size: 0.92rem;
+}
+.car-info dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 0.2rem 0.8rem;
+}
+.car-info dt {
+    color: var(--muted);
+}
+.car-info dd {
+    height: 0.45rem;
+    background:
+        linear-gradient(var(--team), var(--team)) 0 0 / calc(var(--rating) * 20%) 100% no-repeat,
+        rgba(190, 210, 255, 0.14);
+}
+.paints {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.45rem;
+}
+.paints span {
+    display: grid;
+    place-items: center;
+    height: 1.9rem;
+    border-radius: 0.3rem;
+    background: var(--swatch);
+    color: var(--swatch-ink);
+    font: 700 1rem/1 "Saira", sans-serif;
+}
+.paints input:checked + span::before {
+    content: "✓";
+}
+.paints input:checked + span {
+    box-shadow: 0 0 0 2px var(--night), 0 0 0 4px var(--text);
+}
+.keys {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
     justify-content: center;
-    padding: 0.5rem;
-    margin-bottom: 0.5rem;
+    justify-items: center;
+    gap: 0.35rem 0.5rem;
+    padding: 0.3rem 0;
+    font-size: 0.85rem;
+    color: var(--muted);
+}
+.keys div {
+    display: grid;
+    justify-items: center;
+    gap: 0.15rem;
+    min-width: 4.2em;
+}
+.keys div:first-child {
+    grid-column: 2;
+}
+.keys div:nth-child(2) {
+    grid-column: 1;
+}
+.keys kbd {
+    font-size: 1.15rem;
+    border-color: var(--team);
+}
+.key-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem 1.5rem;
+}
+.key-list div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.key-list dd {
+    color: var(--muted);
+}
+.tips {
+    padding-left: 1.1rem;
+    display: grid;
+    gap: 0.3rem;
 }
 
-.key-w {
-    grid-column: 2/3;
-    grid-row: 1/2;
-}
-.key-s {
-    grid-column: 2/3;
-    grid-row: 2/3;
-}
-.key-a {
-    grid-column: 1/2;
-    grid-row: 2/3;
-}
-.key-d {
-    grid-column: 3/4;
-    grid-row: 2/3;
-}
-
-.key {
-    font-size: 1.5rem;
-    margin-bottom: 0.5rem;
-}
-.key-info {
-    font-size: 0.5rem;
+/* ---------- In-game display ---------- */
+.hud.covered {
+    visibility: hidden; /* the open menu shows the score itself */
 }
 .scoreboard {
+    position: fixed;
+    top: 1.2rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 5;
     display: grid;
-    grid-template-columns: repeat(3, 4.1rem);
-    grid-template-rows: repeat(2, 4.1rem);
-    grid-gap: 0.5rem;
-    top: 8rem;
-    left: 4rem;
-    height: auto;
-    z-index: 2;
-    font-weight: 300;
-    position: absolute;
-    left: 10;
+    grid-template-columns: minmax(7rem, 1fr) auto auto auto minmax(7rem, 1fr);
+    align-items: stretch;
+    background: var(--panel);
+    font-family: var(--display);
+    font-weight: 600;
+}
+.scoreboard > * {
+    display: grid;
+    align-content: center;
+    padding: 0.35rem 0.9rem;
+}
+.score-name {
+    font-size: 1.5rem;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+.score-name.team-0 {
+    text-align: right;
+    border-left: 0.5rem solid var(--team);
+}
+.score-name.team-1 {
+    border-right: 0.5rem solid var(--team);
+}
+.score {
+    min-width: 3.2rem;
+    text-align: center;
+    font-size: 2.4rem;
+    font-weight: 800;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+.firstScore {
+    background: var(--team-0-solid);
+    color: var(--team-0-ink);
+}
+.secondScore {
+    background: var(--team-1-solid);
+    color: var(--team-1-ink);
+}
+.score.bump {
+    animation: bump 0.5s;
+}
+.clock {
+    min-width: 6.5rem;
+    text-align: center;
+    font-size: 1.6rem;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+.clock small {
+    font: 500 0.78rem/1.3 "Saira", sans-serif;
+    color: var(--muted);
+}
+.clock.urgent {
+    color: var(--ink);
+    background: var(--flood);
+}
+.clock.urgent small {
+    color: #4a4538;
+}
+.hud-pause {
+    position: fixed;
+    top: 1.2rem;
+    right: 1.2rem;
+    z-index: 5;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 0.35rem;
+    width: 3rem;
+    height: 3rem;
+    border: 0;
+    background: var(--panel);
+}
+.hud-pause span {
+    width: 0.4rem;
+    height: 1.2rem;
+    background: var(--text);
+}
+.hud-pause:hover {
+    background: rgba(50, 62, 92, 0.95);
+}
+.hud-hint {
+    position: fixed;
+    right: 1.2rem;
+    bottom: 1.2rem;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.4rem 0.8rem;
+    background: var(--panel);
+    font-size: 0.92rem;
+    transition: opacity 0.8s;
+}
+.hud-hint kbd:last-of-type {
+    margin-left: 0.8rem;
+}
+.hud-hint.faded {
+    opacity: 0;
+}
+.notice {
+    position: fixed;
+    top: 6.2rem;
+    padding: 0.4rem 0.9rem;
+    border-left: 5px solid var(--team);
+    background: var(--panel);
+}
+.notice.team-0 {
+    right: calc(50% + 1rem);
+}
+.notice.team-1 {
+    left: calc(50% + 1rem);
 }
 
+/* ---------- Kickoff, goal and messages ---------- */
+.kickoff {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 2rem;
+    padding: 0 6vw;
+    pointer-events: none;
+}
+.keys-card {
+    width: 15rem;
+    padding: 0.9rem 1rem;
+    border-top: 5px solid var(--team);
+    background: var(--panel);
+    transition: opacity 0.3s;
+}
+.keys-card.off {
+    opacity: 0;
+}
+.keys-card strong {
+    display: block;
+    text-align: center;
+    font: 600 1.4rem/1.2 var(--display);
+}
+.keys-card.team-1 {
+    justify-self: end;
+}
+.countdown {
+    min-width: 14rem;
+    text-align: center;
+    font: 800 13rem/1 var(--display);
+    text-shadow: 0 0.1rem 2rem rgba(0, 0, 0, 0.75);
+}
+.countdown.pop {
+    animation: pop 0.35s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+.banner {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: 60%;
+    z-index: 7;
+    display: grid;
+    justify-items: center;
+    gap: 0.2rem;
+    padding: 0.8rem 1rem 1.1rem;
+    background: var(--team-solid, var(--flood));
+    color: var(--team-ink, var(--ink));
+    animation: sweep 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.banner strong {
+    font: 800 5.5rem/0.95 var(--display);
+    text-transform: uppercase;
+}
+.banner span {
+    font-size: 1.35rem;
+    font-weight: 500;
+}
+.toast {
+    position: fixed;
+    left: 50%;
+    bottom: 1.4rem;
+    transform: translateX(-50%);
+    z-index: 30;
+    padding: 0.5rem 1.1rem;
+    background: var(--panel);
+    font-weight: 500;
+}
+canvas.confetti {
+    z-index: 19;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
 
+/* ---------- Result ---------- */
+.result {
+    gap: 1rem;
+}
+.winner {
+    font-size: 5rem;
+    line-height: 0.9;
+    overflow-wrap: anywhere;
+    color: var(--team-text);
+}
+.final {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 1rem;
+    font: 600 1.6rem/1.1 var(--display);
+}
+.final span:first-child {
+    text-align: right;
+}
+.final span {
+    color: var(--team-text);
+}
+.final strong {
+    font-size: 3.4rem;
+    font-weight: 800;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+.stats {
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+.stats th,
+.stats td {
+    padding: 0.4rem 0;
+    border-top: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+}
+.stats th {
+    width: 40%;
+    font-weight: 400;
+    color: var(--muted);
+}
+.stats td {
+    font: 600 1.35rem/1.2 var(--display);
+}
+.stats td:first-child {
+    text-align: left;
+}
+.stats td:last-child {
+    text-align: right;
+}
+.stats .best {
+    color: var(--team-text);
+}
+.goals {
+    list-style: none;
+    display: grid;
+    gap: 0.25rem;
+    max-height: 9.5rem;
+    overflow-y: auto;
+}
+.goals li {
+    display: grid;
+    grid-template-columns: 3.5rem 1fr auto;
+    padding: 0.2rem 0.7rem;
+    border-left: 5px solid var(--team);
+    background: rgba(20, 28, 46, 0.6);
+    font-variant-numeric: tabular-nums;
+}
+.goals time {
+    color: var(--muted);
+}
+
+/* ---------- Motion and small windows ---------- */
+@keyframes bump {
+    30% { transform: scale(1.35); }
+}
+@keyframes pop {
+    from { transform: scale(1.7); opacity: 0; }
+}
+@keyframes sweep {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+}
+@media (max-width: 900px) {
+    .screen,
+    .screen.wide {
+        background: rgba(5, 8, 16, 0.9);
+    }
+    .screen > *,
+    .screen.wide > * {
+        max-width: 40rem;
+    }
+    .kickoff {
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr auto;
+        gap: 1rem;
+        padding: 0 1rem 1rem;
+    }
+    .countdown {
+        grid-row: 1;
+        grid-column: 1 / -1;
+        font-size: 9rem;
+    }
+    .keys-card {
+        width: 100%;
+    }
+    .scoreboard {
+        top: 0.6rem;
+        left: 0.6rem;
+        right: 4.6rem;
+        transform: none;
+        grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr);
+    }
+    .scoreboard > * {
+        padding: 0.3rem 0.5rem;
+    }
+    .score-name {
+        font-size: 1.15rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .clock {
+        min-width: 5rem;
+    }
+    .hud-pause {
+        top: 0.6rem;
+        right: 0.6rem;
+    }
+}
+@media (max-width: 480px) {
+    .player {
+        padding: 0.8rem 0.6rem;
+    }
+    .keys {
+        gap: 0.35rem 0;
+    }
+    .key-list {
+        grid-template-columns: 1fr;
+    }
+    .game-title {
+        font-size: 5rem;
+    }
+}
+@media (max-height: 640px) {
+    :root {
+        font-size: 13px;
+    }
+    .screen {
+        padding-top: 1.2rem;
+        padding-bottom: 1.2rem;
+    }
+    .cars svg,
+    .car-info dl {
+        display: none;
+    }
+    .player {
+        padding: 0.7rem 0.8rem;
+    }
+    .screen form {
+        gap: 0.9rem;
+    }
+    .goals {
+        max-height: 6rem;
+    }
+    .screen {
+        gap: 0.9rem;
+    }
+    .winner {
+        font-size: 3.4rem;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}

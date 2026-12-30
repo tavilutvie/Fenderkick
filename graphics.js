@@ -1,0 +1,2110 @@
+/*
+ * Graphics layer for Fenderkick.
+ *
+ * Everything here is visual only. The Physijs meshes in classes.js stay as
+ * invisible colliders, and the detailed models are attached to them.
+ *
+ *  1. Procedural instancing : grass, stadium seats, crowd
+ *  2. PBR textures          : scanned albedo / normal / AO-roughness-metal maps + HDR sky lighting
+ *  3. Planar reflections    : mirrored render of the scene, shown in puddles and wet ground
+ *  4. Emissive bloom        : HDR lamps, LED boards and car lights
+ *  5. Volumetric light      : ray-marched floodlight beams that respect shadows
+ *  6. Color grading         : exposure, ACES tone mapping, lift/gamma/gain, split toning
+ *
+ * The quality level comes from the settings menu. Add ?quality=low or
+ * ?quality=high to the URL to override it.
+ */
+const Graphics = (function () {
+  const QUALITY = new URLSearchParams(location.search).get("quality") || Settings.get("quality");
+  const LOW = QUALITY === "low";
+
+  const SETTINGS = {
+    grassClumps: LOW ? 20000 : 48000,
+    seatRows: LOW ? 18 : 35,
+    crowdFill: LOW ? 0.45 : 0.66,
+    shadowSize: LOW ? 1024 : 2048,
+    volumetricSteps: LOW ? 10 : 14,
+    maxPixelRatio: LOW ? 1 : 1.5,
+    exposure: 1.0,
+    bloom: { strength: 0.4, radius: 0.65, threshold: 1.5 },
+  };
+
+  // Which cameras see what. Layer 0 is seen by every pass.
+  const LAYER_MAIN_ONLY = 1; // too dense to draw again in the reflection
+  const LAYER_HIDDEN = 31; // physics colliders
+
+  const GROUND_Y = 0.5;
+
+  const time = { value: 0 };
+  const excitement = { value: 0 }; // 1 right after a goal, then fades
+  const shared = {
+    markings: { value: null }, // R = painted lines, G = standing water
+    reflection: { value: null },
+    reflectionMatrix: { value: new THREE.Matrix4() },
+    pushers: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] },
+  };
+
+  // Floodlights and headlights, for shaders that do their own lighting
+  const lampUniforms = {
+    tShadow0: { value: null }, tShadow1: { value: null }, tShadow2: { value: null }, tShadow3: { value: null },
+    uShadowMatrix: { value: [] },
+    uLightPosition: { value: [] },
+    uLightDirection: { value: [] },
+    uLightColor: { value: [] },
+    uBeamPosition: { value: [new THREE.Vector3(), new THREE.Vector3()] },
+    uBeamDirection: { value: [new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0)] },
+  };
+  const LAMP_GLSL = `
+    #include <packing>
+    uniform sampler2D tShadow0, tShadow1, tShadow2, tShadow3;
+    uniform mat4 uShadowMatrix[4];
+    uniform vec3 uLightPosition[4], uLightDirection[4], uLightColor[4];
+    float lit(sampler2D map, mat4 matrix, vec3 p) {
+      vec4 c = matrix * vec4(p, 1.0);
+      c.xyz /= c.w;
+      if (c.w <= 0.0 || any(lessThan(c.xy, vec2(0.0))) || any(greaterThan(c.xy, vec2(1.0)))) return 1.0;
+      return step(c.z - 0.0008, unpackRGBAToDepth(texture2D(map, c.xy)));
+    }
+  `;
+
+  let renderer, scene, camera, pipeline;
+  const lamps = [];
+  const animated = [];
+
+  // ---------------------------------------------------------------- helpers
+
+  // Small seeded random generator, so the stadium looks the same on every load
+  function makeRandom(seed) {
+    return function () {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const random = makeRandom(20221225);
+
+  function smoothstep(a, b, x) {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  }
+
+  // Value noise with several octaves
+  const lattice = Array.from({ length: 65536 }, () => random());
+  function noise2(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const at = (i, j) => lattice[((i & 255) << 8) | (j & 255)];
+    const top = at(xi, yi) * (1 - u) + at(xi + 1, yi) * u;
+    const bottom = at(xi, yi + 1) * (1 - u) + at(xi + 1, yi + 1) * u;
+    return top * (1 - v) + bottom * v;
+  }
+  function fbm(x, y, octaves) {
+    let sum = 0, amplitude = 0.5, total = 0;
+    for (let i = 0; i < octaves; i++) {
+      sum += amplitude * noise2(x, y);
+      total += amplitude;
+      amplitude *= 0.5;
+      x = x * 2.03 + 17.1;
+      y = y * 2.03 + 9.2;
+    }
+    return sum / total;
+  }
+
+  function makeCanvas(width, height) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+
+  function mergeGeometries(list) {
+    const merged = new THREE.BufferGeometry();
+    const index = [];
+    let vertices = 0;
+    list.forEach((g) => {
+      const count = g.attributes.position.count;
+      for (let i = 0; i < (g.index ? g.index.count : count); i++) {
+        index.push(vertices + (g.index ? g.index.getX(i) : i));
+      }
+      vertices += count;
+    });
+    Object.keys(list[0].attributes).forEach((name) => {
+      const itemSize = list[0].attributes[name].itemSize;
+      const array = new Float32Array(vertices * itemSize);
+      let offset = 0;
+      list.forEach((g) => {
+        array.set(g.attributes[name].array, offset);
+        offset += g.attributes[name].array.length;
+      });
+      merged.setAttribute(name, new THREE.BufferAttribute(array, itemSize));
+    });
+    merged.setIndex(index);
+    return merged;
+  }
+
+  // aoMap reads the second UV set
+  function copyUv2(geometry) {
+    geometry.setAttribute("uv2", new THREE.BufferAttribute(geometry.attributes.uv.array, 2));
+    return geometry;
+  }
+
+  // A box whose texture keeps its real-world size on every face
+  function texturedBox(width, height, depth, unitsPerTile, rotate) {
+    const geometry = new THREE.BoxBufferGeometry(width, height, depth);
+    const uv = geometry.attributes.uv;
+    const sizes = [
+      [depth, height], [depth, height],
+      [width, depth], [width, depth],
+      [width, height], [width, height],
+    ];
+    for (let face = 0; face < 6; face++) {
+      for (let i = face * 4; i < face * 4 + 4; i++) {
+        const u = (uv.getX(i) * sizes[face][0]) / unitsPerTile;
+        const v = (uv.getY(i) * sizes[face][1]) / unitsPerTile;
+        if (rotate) uv.setXY(i, v, u);
+        else uv.setXY(i, u, v);
+      }
+    }
+    return copyUv2(geometry);
+  }
+
+  // -------------------------------------------------------------- materials
+
+  const textureLoader = new THREE.TextureLoader();
+
+  function loadMap(file, isColor) {
+    const texture = textureLoader.load("./images/pbr/" + file);
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.anisotropy = 8;
+    if (isColor) texture.encoding = THREE.sRGBEncoding;
+    return texture;
+  }
+
+  function pbrMaterial(name, options) {
+    const arm = loadMap(name + "_arm.jpg");
+    return new THREE.MeshStandardMaterial(
+      Object.assign(
+        {
+          map: loadMap(name + "_diff.jpg", true),
+          normalMap: loadMap(name + "_nor.jpg"),
+          aoMap: arm,
+          roughnessMap: arm,
+          metalnessMap: arm,
+          roughness: 1,
+          metalness: 1,
+        },
+        options
+      )
+    );
+  }
+
+  function emissiveMaterial(color, intensity) {
+    return new THREE.MeshStandardMaterial({
+      color: 0x000000,
+      roughness: 0.4,
+      emissive: color,
+      emissiveIntensity: intensity,
+    });
+  }
+
+  // Clear glass: what is behind it stays visible, with the reflections added on top.
+  // Seen from a flat angle it reflects more and lets less through.
+  function createWallGlass() {
+    const glass = new THREE.MeshPhysicalMaterial({
+      color: 0x8fc4c0, roughness: 0.06, metalness: 0, reflectivity: 0.6, envMapIntensity: 0.9,
+      transparent: true, opacity: 0.07, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    });
+    glass.onBeforeCompile = function (shader) {
+      const output = "gl_FragColor = vec4( outgoingLight, diffuseColor.a );";
+      if (!shader.fragmentShader.includes(output)) console.warn("Wall glass: unexpected three.js shader");
+      shader.fragmentShader = shader.fragmentShader.replace(
+        output,
+        `float flatness = pow(1.0 - saturate(abs(dot(normal, normalize(vViewPosition)))), 4.0);
+        float cover = mix(diffuseColor.a, 0.4, flatness);
+        vec3 mirrored = min(reflectedLight.directSpecular + reflectedLight.indirectSpecular, vec3(6.0));
+        gl_FragColor = vec4((outgoingLight - reflectedLight.directSpecular - reflectedLight.indirectSpecular) * cover + mirrored, cover);`
+      );
+    };
+    return glass;
+  }
+
+  let library = null;
+  function materials() {
+    if (library) return library;
+    library = {
+      wallGlass: createWallGlass(),
+      wood: pbrMaterial("oak_wood_planks", { color: 0x86a4b4, roughness: 0.8, envMapIntensity: 0.45 }),
+      metal: pbrMaterial("blue_metal_plate", { color: 0xd8dce4, metalness: 0.6, roughness: 0.8 }),
+      stands: pbrMaterial("concrete_wall_008", { color: 0x3c424e, envMapIntensity: 0.3 }),
+      trench: pbrMaterial("concrete_wall_008", { color: 0x4a4d55, side: THREE.BackSide }),
+      darkMetal: new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.45, metalness: 0.8 }),
+      chrome: new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.18, metalness: 1 }),
+      rubber: new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.82, metalness: 0 }),
+      plastic: new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.55, metalness: 0.1 }),
+      glass: new THREE.MeshPhysicalMaterial({
+        color: 0x05070a, roughness: 0.05, metalness: 0.2, clearcoat: 1, clearcoatRoughness: 0.03,
+      }),
+      lamp: emissiveMaterial(0xfff1dc, 26),
+      headlight: emissiveMaterial(0xdfeaff, 14),
+      taillight: emissiveMaterial(0xff1a08, 7),
+      exhaust: emissiveMaterial(0xff6a1a, 3),
+      stripWhite: emissiveMaterial(0xa9ccff, 3.2),
+    };
+    return library;
+  }
+
+  // ------------------------------------------- pitch markings + water masks
+
+  const MASK_SIZE = 280; // world units covered by the mask texture
+
+  function createMasks() {
+    const size = 2048;
+    const canvas = makeCanvas(size, size);
+    const ctx = canvas.getContext("2d");
+    const scale = size / MASK_SIZE;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, size, size);
+    ctx.setTransform(scale, 0, 0, scale, size / 2, size / 2);
+    ctx.strokeStyle = ctx.fillStyle = "#f00";
+    ctx.lineWidth = 1.3;
+
+    ctx.strokeRect(-92, -94, 184, 188);
+    ctx.beginPath();
+    ctx.moveTo(-92, 0);
+    ctx.lineTo(92, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 27, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    [-1, 1].forEach((side) => {
+      ctx.strokeRect(-72, side > 0 ? 58 : -94, 144, 36);
+      ctx.strokeRect(-50, side > 0 ? 80 : -94, 100, 14);
+      ctx.beginPath();
+      ctx.arc(0, side * 68, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-100, side > 0 ? 30 : -58, 200, 28);
+      ctx.clip();
+      ctx.beginPath();
+      ctx.arc(0, side * 68, 24, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    const image = ctx.getImageData(0, 0, size, size);
+    const data = image.data;
+    // Water is smooth, so it is computed on a coarse grid and interpolated
+    const coarse = 512, step = size / coarse;
+    const water = new Float32Array((coarse + 1) * (coarse + 1));
+    for (let j = 0; j <= coarse; j++) {
+      for (let i = 0; i <= coarse; i++) {
+        const x = (i / coarse - 0.5) * MASK_SIZE;
+        const z = (j / coarse - 0.5) * MASK_SIZE;
+        const onPitch = Math.max(Math.abs(x), Math.abs(z)) < 100;
+        // Turf is worn (so it holds more water) in the centre and at the goals
+        const wear =
+          Math.exp(-(x * x + z * z) / 900) +
+          Math.exp(-(x * x) / 1800 - Math.pow(Math.abs(z) - 92, 2) / 260);
+        const level = fbm(x * 0.035 + 40, z * 0.035 + 80, 5) + (onPitch ? wear * 0.07 : 0.07);
+        water[j * (coarse + 1) + i] = smoothstep(0.605, 0.67, level);
+      }
+    }
+    for (let y = 0; y < size; y++) {
+      const fy = y / step, j = Math.floor(fy), ty = fy - j;
+      for (let x = 0; x < size; x++) {
+        const fx = x / step, i = Math.floor(fx), tx = fx - i;
+        const a = j * (coarse + 1) + i;
+        const value =
+          (water[a] * (1 - tx) + water[a + 1] * tx) * (1 - ty) +
+          (water[a + coarse + 1] * (1 - tx) + water[a + coarse + 2] * tx) * ty;
+        data[(y * size + x) * 4 + 1] = value * 255;
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.flipY = false;
+    texture.anisotropy = 8;
+    shared.markings.value = texture;
+  }
+
+  // GLSL shared by the turf and the grass blades, so that they always match
+  const PITCH_GLSL = `
+    uniform sampler2D uMasks;
+    vec2 maskUv(vec2 xz) { return xz / ${MASK_SIZE.toFixed(1)} + 0.5; }
+    uniform vec4 uPushers[3];
+    // Soft shade where the ball and the cars touch the ground
+    float contactShade(vec3 p) {
+      float shade = 1.0;
+      for (int i = 0; i < 3; i++) {
+        float d = length(p.xz - uPushers[i].xz) / uPushers[i].w;
+        float lift = max(0.0, uPushers[i].y - uPushers[i].w * 0.6 - 2.5);
+        shade *= 1.0 - 0.72 * exp(-d * d * 2.2) * exp(-lift * 0.35);
+      }
+      return shade;
+    }
+    // -1 / +1 mowing stripes, 20 units wide
+    float mowing(float z) { return smoothstep(-0.12, 0.12, sin(z * 0.15707963)) * 2.0 - 1.0; }
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash12(i), hash12(i + vec2(1, 0)), f.x),
+                 mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), f.x), f.y);
+    }
+  `;
+
+  // ------------------------------------------------- 3. planar reflections
+
+  // Adds puddles, a wet film and the mirrored scene to a PBR ground material
+  function makeWetGround(material, options) {
+    material.onBeforeCompile = function (shader) {
+      shader.uniforms.uMasks = shared.markings;
+      shader.uniforms.uReflection = shared.reflection;
+      shader.uniforms.uReflectionMatrix = shared.reflectionMatrix;
+      shader.uniforms.uPushers = shared.pushers;
+      shader.uniforms.uTime = time;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          uniform mat4 uReflectionMatrix;
+          varying vec3 vWorld;
+          varying vec4 vReflectionUv;`
+        )
+        .replace(
+          "#include <project_vertex>",
+          `#include <project_vertex>
+          vWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vReflectionUv = uReflectionMatrix * vec4(vWorld, 1.0);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          ${PITCH_GLSL}
+          uniform sampler2D uReflection;
+          uniform float uTime;
+          varying vec3 vWorld;
+          varying vec4 vReflectionUv;`
+        )
+        .replace(
+          "#include <map_fragment>",
+          `#include <map_fragment>
+          vec4 masks = texture2D(uMasks, maskUv(vWorld.xz));
+          float puddle = masks.g;
+          ${options.turf
+            ? `float stripe = mowing(vWorld.z);
+               float patches = vnoise(vWorld.xz * 0.09) * 0.6 + vnoise(vWorld.xz * 0.4) * 0.4;
+               float luma = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
+               diffuseColor.rgb = mix(vec3(0.045, 0.05, 0.018), vec3(0.075, 0.15, 0.03), patches) * (0.35 + luma * 3.2);
+               diffuseColor.rgb *= 1.0 + stripe * 0.14;
+               diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62), masks.r * 0.75);`
+            : `puddle = max(puddle, 0.0);`}
+          diffuseColor.rgb *= mix(1.0, 0.16, puddle);`
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+          float wetness = max(puddle, ${options.film.toFixed(2)} * (0.6 + 0.4 * vnoise(vWorld.xz * 0.12)));
+          roughnessFactor = mix(roughnessFactor, 0.06, puddle * puddle);
+          roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, wetness);`
+        )
+        .replace(
+          "#include <metalnessmap_fragment>",
+          `float metalnessFactor = 0.0;`
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>
+          vec2 rippleA = vWorld.xz * 0.55 + vec2(uTime * 0.7, uTime * 0.45);
+          vec2 rippleB = vWorld.xz * 1.3 - vec2(uTime * 0.6, -uTime * 0.8);
+          vec2 ripple = vec2(vnoise(rippleA) + 0.5 * vnoise(rippleB),
+                             vnoise(rippleA + 31.7) + 0.5 * vnoise(rippleB + 11.3)) - 0.75;
+          vec3 flatNormal = normalize((viewMatrix * vec4(ripple.x * 0.035, 1.0, ripple.y * 0.035, 0.0)).xyz);
+          // Flatten early, otherwise half-wet edges glitter
+          normal = normalize(mix(normal, flatNormal, smoothstep(0.0, 0.3, puddle)));`
+        )
+        .replace(
+          "#include <lights_fragment_end>",
+          `#include <lights_fragment_end>
+          {
+            float contact = contactShade(vWorld);
+            reflectedLight.directDiffuse *= contact;
+            reflectedLight.indirectDiffuse *= contact;
+            vec3 worldNormal = inverseTransformDirection(normal, viewMatrix);
+            vec2 uv = vReflectionUv.xy / vReflectionUv.w + worldNormal.xz * mix(0.05, 0.12, puddle);
+            // Rough, merely damp ground reads a blurrier mip level than clear water
+            vec3 mirrored = min(texture2D(uReflection, uv, mix(3.5, 0.3, puddle)).rgb, vec3(30.0));
+            float fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(geometry.normal, geometry.viewDir)), 5.0);
+            float amount = mix(${options.filmReflect.toFixed(2)} * wetness, 1.0, puddle);
+            reflectedLight.indirectSpecular = mix(reflectedLight.indirectSpecular,
+              mirrored * min(1.0, fresnel * 2.4 + 0.2), amount);
+          }`
+        );
+    };
+    return material;
+  }
+
+  // Renders the scene from below the ground plane, clipped at the plane
+  function PlanarReflection(width, height) {
+    const target = new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearMipmapLinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: true,
+      stencilBuffer: false,
+    });
+    const mirrorCamera = new THREE.PerspectiveCamera();
+    const plane = new THREE.Plane();
+    const clip = new THREE.Vector4();
+    const q = new THREE.Vector4();
+    const up = new THREE.Vector3(0, 1, 0);
+    const point = new THREE.Vector3(0, GROUND_Y, 0);
+    const look = new THREE.Vector3();
+
+    shared.reflection.value = target.texture;
+
+    this.setSize = (w, h) => target.setSize(w, h);
+    this.render = function () {
+      camera.updateMatrixWorld();
+      mirrorCamera.position.copy(camera.position);
+      mirrorCamera.position.y = 2 * GROUND_Y - camera.position.y;
+      camera.getWorldDirection(look);
+      look.y *= -1;
+      mirrorCamera.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      mirrorCamera.up.y *= -1;
+      mirrorCamera.lookAt(look.add(mirrorCamera.position));
+      mirrorCamera.updateMatrixWorld();
+      mirrorCamera.projectionMatrix.copy(camera.projectionMatrix);
+
+      shared.reflectionMatrix.value
+        .set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
+        .multiply(mirrorCamera.projectionMatrix)
+        .multiply(mirrorCamera.matrixWorldInverse);
+
+      // Oblique near plane (Lengyel), so nothing below the ground is mirrored
+      plane.setFromNormalAndCoplanarPoint(up, point).applyMatrix4(mirrorCamera.matrixWorldInverse);
+      clip.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+      const e = mirrorCamera.projectionMatrix.elements;
+      q.set((Math.sign(clip.x) + e[8]) / e[0], (Math.sign(clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
+      clip.multiplyScalar(2 / clip.dot(q));
+      e[2] = clip.x;
+      e[6] = clip.y;
+      e[10] = clip.z + 1 - 0.003;
+      e[14] = clip.w;
+
+      // A target cannot be read while it is being drawn
+      wetGrounds.forEach((mesh) => (mesh.visible = false));
+      renderer.setRenderTarget(target);
+      renderer.clear();
+      renderer.render(scene, mirrorCamera);
+      wetGrounds.forEach((mesh) => (mesh.visible = true));
+    };
+  }
+  const wetGrounds = [];
+
+  // ---------------------------------------------------------------- stadium
+
+  // The bowl follows a rounded rectangle. `h` is the distance from the centre
+  // to the straight sides.
+  const STRAIGHT = 115;
+  function ringPoints(h, cornerSteps) {
+    const radius = h - STRAIGHT;
+    const points = [];
+    let length = 0;
+    for (let corner = 0; corner < 4; corner++) {
+      const cx = corner === 0 || corner === 3 ? STRAIGHT : -STRAIGHT;
+      const cz = corner < 2 ? STRAIGHT : -STRAIGHT;
+      for (let i = 0; i <= cornerSteps; i++) {
+        const angle = (corner + i / cornerSteps) * (Math.PI / 2);
+        const nx = Math.cos(angle), nz = Math.sin(angle);
+        const point = { x: cx + nx * radius, z: cz + nz * radius, nx, nz, length: 0 };
+        if (points.length) {
+          const last = points[points.length - 1];
+          length += Math.hypot(point.x - last.x, point.z - last.z);
+        }
+        point.length = length;
+        points.push(point);
+      }
+    }
+    const first = points[0], last = points[points.length - 1];
+    length += Math.hypot(first.x - last.x, first.z - last.z);
+    points.push(Object.assign({}, first, { length }));
+    return points;
+  }
+
+  // Strip between two rings; used for steps, parapets and LED boards
+  function ringStrip(h0, y0, h1, y1, unitsPerTile, normal, vScale) {
+    const a = ringPoints(h0, 10), b = ringPoints(h1, 10);
+    const position = [], normals = [], uv = [];
+    const width = vScale || Math.hypot(h1 - h0, y1 - y0) / unitsPerTile;
+    const push = (p, y, v) => {
+      position.push(p.x, y, p.z);
+      normals.push(p.nx * normal[0], normal[1], p.nz * normal[0]);
+      uv.push(p.length / unitsPerTile, v);
+    };
+    for (let i = 0; i < a.length - 1; i++) {
+      push(a[i], y0, 0); push(b[i + 1], y1, width); push(a[i + 1], y0, 0);
+      push(a[i], y0, 0); push(b[i], y1, width); push(b[i + 1], y1, width);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(position), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normals), 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
+    return copyUv2(geometry);
+  }
+
+  const FIRST_ROW = { h: 137, y: 13 };
+  const ROW = { depth: 3.2, rise: 1.85 };
+
+  function createStands() {
+    const lib = materials();
+    lib.stands.side = THREE.DoubleSide;
+    const strips = [
+      ringStrip(134, 0, 134, FIRST_ROW.y + 1.5, 24, [-1, 0]),
+      ringStrip(134, FIRST_ROW.y + 1.5, 134.8, FIRST_ROW.y + 1.5, 24, [0, 1]),
+      ringStrip(134.8, FIRST_ROW.y + 1.5, 134.8, FIRST_ROW.y, 24, [1, 0]),
+      ringStrip(134.8, FIRST_ROW.y, FIRST_ROW.h, FIRST_ROW.y, 24, [0, 1]),
+    ];
+    for (let row = 0; row < SETTINGS.seatRows; row++) {
+      const h = FIRST_ROW.h + row * ROW.depth;
+      const y = FIRST_ROW.y + row * ROW.rise;
+      strips.push(ringStrip(h, y, h + ROW.depth, y, 24, [0, 1]));
+      strips.push(ringStrip(h + ROW.depth, y, h + ROW.depth, y + ROW.rise, 24, [-1, 0]));
+    }
+    scene.add(new THREE.Mesh(mergeGeometries(strips), lib.stands));
+    createSeatsAndCrowd();
+    createLedBoards();
+    createSurroundings();
+  }
+
+  // Dark land around the stadium that fades into the haze, so it does not float in the sky
+  function createSurroundings() {
+    const land = new THREE.Mesh(
+      new THREE.RingBufferGeometry(133, 640, 64, 1),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        vertexShader: `
+          varying vec2 vPlace;
+          void main() {
+            vPlace = position.xy;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }`,
+        fragmentShader: `
+          varying vec2 vPlace;
+          void main() {
+            float fade = 1.0 - smoothstep(300.0, 620.0, length(vPlace));
+            gl_FragColor = vec4(0.010, 0.014, 0.024, fade);
+          }`,
+      })
+    );
+    land.rotation.x = -Math.PI / 2;
+    land.renderOrder = -5;
+    scene.add(land);
+  }
+
+  // Calls back for every seat position in the bowl, leaving gaps for aisles
+  function forEachSeat(callback) {
+    const spacing = 2.3, aisleEvery = 36, aisleWidth = 4.2;
+    for (let row = 0; row < SETTINGS.seatRows; row++) {
+      const h = FIRST_ROW.h + row * ROW.depth + 1.9;
+      const y = FIRST_ROW.y + row * ROW.rise;
+      const radius = h - STRAIGHT;
+      for (let side = 0; side < 4; side++) {
+        const angle = (side * Math.PI) / 2;
+        const cos = Math.round(Math.cos(angle)), sin = Math.round(Math.sin(angle));
+        for (let t = -STRAIGHT + 1.2; t < STRAIGHT; t += spacing) {
+          if ((t + STRAIGHT + aisleEvery / 2) % aisleEvery < aisleWidth) continue;
+          callback(cos * h - sin * t, y, sin * h + cos * t, angle);
+        }
+        const steps = Math.floor((radius * Math.PI) / 2 / spacing);
+        const cx = (cos - sin) * STRAIGHT, cz = (sin + cos) * STRAIGHT;
+        for (let i = 1; i < steps; i++) {
+          const f = i / steps;
+          if (Math.abs(f - 0.5) * steps * spacing < aisleWidth / 2) continue;
+          const a = angle + (f * Math.PI) / 2;
+          callback(cx + Math.cos(a) * radius, y, cz + Math.sin(a) * radius, a);
+        }
+      }
+    }
+  }
+
+  function tagPart(geometry, part) {
+    geometry.deleteAttribute("uv");
+    const values = new Float32Array(geometry.attributes.position.count).fill(part);
+    geometry.setAttribute("part", new THREE.BufferAttribute(values, 1));
+    return geometry;
+  }
+
+  // The floodlights point at the pitch. The stands only get the light that
+  // bounces off it, which fades towards the upper rows.
+  function useSpillLight(shader) {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <lights_lambert_vertex>",
+      `vec3 seatPosition = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+      vec3 seatNormal = normalize(mat3(instanceMatrix) * objectNormal);
+      vec3 toPitch = vec3(clamp(seatPosition.x, -60.0, 60.0), 16.0, clamp(seatPosition.z, -60.0, 60.0)) - seatPosition;
+      float pitchDistance = length(toPitch);
+      float spill = saturate(dot(seatNormal, toPitch / pitchDistance) * 0.85 + 0.15);
+      vLightFront = vec3(0.0);
+      vIndirectFront = vec3(1.0, 0.93, 0.8) * spill * 26000.0 / (pitchDistance * pitchDistance);
+      vIndirectFront += vec3(0.16, 0.21, 0.34) * (0.6 + 0.4 * seatNormal.y) * 3.0;`
+    );
+  }
+
+  let paintCrowd = null;
+  function createSeatsAndCrowd() {
+    const seats = [];
+    forEachSeat((x, y, z, angle) => seats.push([x, y, z, angle]));
+
+    // Local +x points away from the pitch
+    const seatGeometry = mergeGeometries([
+      new THREE.BoxBufferGeometry(1.5, 0.25, 1.8).translate(0, 1.5, 0),
+      new THREE.BoxBufferGeometry(0.25, 1.7, 1.8).translate(0.8, 2.3, 0),
+    ].map((g) => { g.deleteAttribute("uv"); return g; }));
+    const seatMesh = new THREE.InstancedMesh(
+      seatGeometry,
+      new THREE.MeshLambertMaterial({ color: 0x0b1626 }),
+      seats.length
+    );
+    seatMesh.material.onBeforeCompile = useSpillLight;
+
+    // Seated spectator: legs, torso, arms, head, hair
+    const personGeometry = mergeGeometries([
+      tagPart(new THREE.BoxBufferGeometry(1.5, 0.55, 1.1).translate(-0.45, 1.9, 0), 2),
+      tagPart(new THREE.BoxBufferGeometry(0.5, 1.7, 1.0).translate(-1.1, 0.95, 0), 2),
+      tagPart(new THREE.CylinderBufferGeometry(0.72, 0.55, 2.3, 6).scale(0.72, 1, 1).translate(0.25, 3.1, 0), 0),
+      tagPart(new THREE.BoxBufferGeometry(0.4, 1.7, 0.36).rotateZ(-0.5).translate(-0.1, 3.0, 0.88), 0),
+      tagPart(new THREE.BoxBufferGeometry(0.4, 1.7, 0.36).rotateZ(-0.5).translate(-0.1, 3.0, -0.88), 0),
+      tagPart(new THREE.SphereBufferGeometry(0.52, 6, 5).scale(0.95, 1.15, 0.9).translate(0.1, 4.85, 0), 1),
+      tagPart(new THREE.SphereBufferGeometry(0.56, 6, 3, 0, Math.PI * 2, 0, 1.7).scale(0.95, 0.9, 0.95).translate(0.24, 5.1, 0), 3),
+    ]);
+
+    const dummy = new THREE.Object3D();
+    const people = [];
+    seats.forEach(([x, y, z, angle], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, -angle, 0);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      seatMesh.setMatrixAt(i, dummy.matrix);
+      // People sit in groups, not evenly spread out
+      const fill = SETTINGS.crowdFill + (fbm(x * 0.05 + 9, z * 0.05 + y * 0.09, 3) - 0.5) * 1.1;
+      if (random() < fill) people.push([x, y, z, angle]);
+    });
+
+    const shirt = new Float32Array(people.length * 3);
+    const skin = new Float32Array(people.length * 3);
+    const seed = new Float32Array(people.length);
+    const crowdMaterial = new THREE.MeshLambertMaterial();
+    const crowd = new THREE.InstancedMesh(personGeometry, crowdMaterial, people.length);
+    const neutral = [0x1b1d22, 0x2b3444, 0x8d9096, 0xc8c6c0, 0x3a2f2a, 0x20382c, 0x4a1f24, 0x5b6675];
+    const skins = [0xf0c8a8, 0xd9a47c, 0xb97f56, 0x8a5a3a, 0x5b3a26, 0xe3b48f];
+    const color = new THREE.Color(), grey = new THREE.Color(0.12, 0.12, 0.13);
+    const clothes = people.map(() => ({}));
+    people.forEach(([x, y, z, angle], i) => {
+      dummy.position.set(x, y, z);
+      dummy.rotation.set(0, -angle + (random() - 0.5) * 0.7, 0);
+      const size = 0.88 + random() * 0.2;
+      dummy.scale.set(size, size, size);
+      dummy.updateMatrix();
+      crowd.setMatrixAt(i, dummy.matrix);
+      // Supporters sit behind the goal of their team
+      const loyalty = Math.min(0.5, 0.06 + Math.abs(z) / 420);
+      if (random() < loyalty) clothes[i].player = z > 0 ? 0 : 1;
+      else clothes[i].neutral = neutral[Math.floor(random() * neutral.length)];
+      clothes[i].fade = 0.15 + random() * 0.3;
+      clothes[i].brightness = 0.25 + random() * 0.5;
+      color.setHex(skins[Math.floor(random() * skins.length)]).convertSRGBToLinear().multiplyScalar(0.7).toArray(skin, i * 3);
+      seed[i] = random();
+    });
+    const shirts = new THREE.InstancedBufferAttribute(shirt, 3);
+    personGeometry.setAttribute("shirt", shirts);
+    paintCrowd = function () {
+      clothes.forEach(({ player, neutral, fade, brightness }, i) => {
+        color.set(player === undefined ? neutral : teams[player].paint.color);
+        color.convertSRGBToLinear().lerp(grey, fade).multiplyScalar(brightness).toArray(shirt, i * 3);
+      });
+      shirts.needsUpdate = true;
+    };
+    paintCrowd();
+    personGeometry.setAttribute("skin", new THREE.InstancedBufferAttribute(skin, 3));
+    personGeometry.setAttribute("seed", new THREE.InstancedBufferAttribute(seed, 1));
+
+    crowdMaterial.onBeforeCompile = function (shader) {
+      useSpillLight(shader);
+      shader.uniforms.uExcitement = excitement;
+      shader.uniforms.uTime = time;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          uniform float uTime, uExcitement;
+          attribute float part;
+          attribute vec3 shirt;
+          attribute vec3 skin;
+          attribute float seed;
+          varying vec3 vPersonColor;`
+        )
+        .replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>
+          float upper = smoothstep(1.8, 5.0, position.y);
+          float mood = step(0.72 - uExcitement * 0.6, seed);
+          float jump = abs(sin(uTime * (3.0 + seed * 2.0) + seed * 40.0));
+          transformed.y += mood * jump * (upper * 0.35 + uExcitement * 1.3);
+          transformed.z += upper * sin(uTime * (0.6 + seed) + seed * 60.0) * 0.16;
+          vec3 trousers = mix(vec3(0.012, 0.016, 0.03), vec3(0.06, 0.05, 0.045), fract(seed * 7.0));
+          vec3 hair = mix(vec3(0.01, 0.008, 0.006), vec3(0.16, 0.09, 0.04), pow(fract(seed * 13.0), 4.0));
+          vPersonColor = part < 0.5 ? shirt : part < 1.5 ? skin : part < 2.5 ? trousers : hair;
+          // Cheap ambient occlusion: legs sit in the shade of the row in front
+          vPersonColor *= mix(0.35, 1.0, smoothstep(0.5, 3.6, position.y));`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vPersonColor;")
+        .replace("#include <color_fragment>", "diffuseColor.rgb *= vPersonColor;");
+    };
+
+    [seatMesh, crowd].forEach((mesh) => {
+      mesh.frustumCulled = false;
+      mesh.layers.set(LAYER_MAIN_ONLY);
+      scene.add(mesh);
+    });
+    createCameraFlashes(people);
+    stats.seats = seats.length;
+    stats.people = people.length;
+  }
+
+  // Phones and camera flashes in the crowd
+  function createCameraFlashes(people) {
+    const count = LOW ? 120 : 320;
+    const position = new Float32Array(count * 3), seed = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const [x, y, z, angle] = people[Math.floor(random() * people.length)];
+      position.set([x - Math.cos(angle) * 1.4, y + 4.3, z - Math.sin(angle) * 1.4], i * 3);
+      seed[i] = random();
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
+    geometry.setAttribute("seed", new THREE.BufferAttribute(seed, 1));
+    const points = new THREE.Points(
+      geometry,
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: time, uScale: flashScale, uExcitement: excitement },
+        vertexShader: `
+          uniform float uTime, uScale, uExcitement;
+          attribute float seed;
+          varying float vGlow;
+          void main() {
+            float phone = step(0.55, seed) * (0.9 + 0.3 * sin(uTime * 2.0 + seed * 90.0));
+            float flash = pow(max(0.0, sin(uTime * (0.5 + seed) + seed * 200.0)), 180.0) * 9.0;
+            flash += pow(max(0.0, sin(uTime * (5.0 + seed * 4.0) + seed * 90.0)), 60.0) * 9.0 * uExcitement;
+            vGlow = phone * 1.3 + flash;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            gl_PointSize = max(1.0, uScale * 0.75 / -mv.z);
+            gl_Position = projectionMatrix * mv;
+          }`,
+        fragmentShader: `
+          varying float vGlow;
+          void main() {
+            float d = length(gl_PointCoord - 0.5) * 2.0;
+            if (d > 1.0 || vGlow < 0.05) discard;
+            gl_FragColor = vec4(vec3(0.75, 0.88, 1.0) * vGlow * (1.0 - d * d), 1.0);
+          }`,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true,
+      })
+    );
+    points.layers.set(LAYER_MAIN_ONLY);
+    points.frustumCulled = false;
+    scene.add(points);
+  }
+  const flashScale = { value: 1000 };
+
+  let drawBoards = null;
+  const boardText = { names: ["Yellow", "Red"], goals: 5 };
+  // Text, background and text colour of every panel
+  function matchBoards() {
+    const { names, goals } = boardText;
+    const [first, second] = teams.map(({ paint }, player) => [names[player], paint.solid, paint.ink]);
+    return [
+      ["FENDERKICK", "#04102e", "#ffffff"],
+      first,
+      ["VS", "#05060a", "#ffffff"],
+      second,
+      ["CAR FOOTBALL", "#063a5c", "#bff0ff"],
+      ["FIRST TO " + goals, "#05060a", "#ffd23c"],
+    ];
+  }
+  function setBoards(names, goals) {
+    Object.assign(boardText, { names, goals });
+    drawBoards(matchBoards());
+  }
+
+  // The crowd jumps, cameras flash and the boards show the team's colour
+  function celebrate(player) {
+    excitement.value = 1;
+    const { solid, ink } = teams[player].paint;
+    drawBoards(Array.from({ length: 6 }, () => ["GOAL!", solid, ink]));
+  }
+
+  // Animated LED perimeter boards
+  function createLedBoards() {
+    const canvas = makeCanvas(2048, 64);
+    const ctx = canvas.getContext("2d");
+    const texture = new THREE.CanvasTexture(canvas);
+    // panels: [text, background, text colour]
+    drawBoards = function (panels) {
+      const width = canvas.width / panels.length;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "900 44px Arial, sans-serif";
+      panels.forEach(([text, background, foreground], i) => {
+        ctx.fillStyle = background;
+        ctx.fillRect(i * width, 0, width + 1, 64);
+        ctx.fillStyle = foreground;
+        ctx.fillText(text.toUpperCase(), (i + 0.5) * width, 34, width - 24);
+      });
+      // LED pixel grid
+      ctx.fillStyle = "rgba(0,0,0,0.28)";
+      for (let y = 0; y < 64; y += 4) ctx.fillRect(0, y, canvas.width, 1);
+      for (let x = 0; x < canvas.width; x += 4) ctx.fillRect(x, 0, 1, 64);
+      texture.needsUpdate = true;
+    };
+    drawBoards(matchBoards());
+
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.encoding = THREE.sRGBEncoding;
+    texture.anisotropy = 8;
+    const total = ringPoints(133.7, 10).pop().length;
+    texture.repeat.set(Math.round(total / 176) / (total / 176), 1);
+    const board = new THREE.Mesh(
+      ringStrip(133.7, 6.5, 133.7, 13, 176, [-1, 0], 1),
+      new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+    );
+    board.material.color.setScalar(2.1);
+    scene.add(board);
+    animated.push((t) => (texture.offset.x = (t * 0.012) % 1));
+  }
+
+  // ----------------------------------------------------------------- ground
+
+  function createGround() {
+    createMasks();
+    const turfMaterial = makeWetGround(
+      pbrMaterial("leafy_grass", { normalScale: new THREE.Vector2(1.3, 1.3), envMapIntensity: 0 }),
+      { turf: true, film: 0.25, filmReflect: 0.12 }
+    );
+    const turfGeometry = new THREE.PlaneBufferGeometry(200, 200);
+    const uv = turfGeometry.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 9, uv.getY(i) * 9);
+    const turf = new THREE.Mesh(copyUv2(turfGeometry), turfMaterial);
+    turf.rotation.x = -Math.PI / 2;
+    turf.position.y = GROUND_Y;
+
+    // Asphalt around the pitch, with a trench behind each goal
+    const outer = 136;
+    const shape = new THREE.Shape([
+      new THREE.Vector2(-outer, -outer), new THREE.Vector2(outer, -outer),
+      new THREE.Vector2(outer, outer), new THREE.Vector2(-outer, outer),
+    ]);
+    const t = 58, e = 100, b = TRENCH_END;
+    shape.holes.push(
+      new THREE.Path([
+        [-e, -e], [-t, -e], [-t, -b], [t, -b], [t, -e], [e, -e],
+        [e, e], [t, e], [t, b], [-t, b], [-t, e], [-e, e],
+      ].map(([x, y]) => new THREE.Vector2(x, y)))
+    );
+    const apronGeometry = new THREE.ShapeBufferGeometry(shape);
+    const apronUv = apronGeometry.attributes.uv;
+    for (let i = 0; i < apronUv.count; i++) apronUv.setXY(i, apronUv.getX(i) / 38, apronUv.getY(i) / 38);
+    const apron = new THREE.Mesh(
+      copyUv2(apronGeometry),
+      makeWetGround(pbrMaterial("asphalt_02", { color: 0xb4b8c4, envMapIntensity: 0 }), {
+        turf: false, film: 0.75, filmReflect: 0.9,
+      })
+    );
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.y = GROUND_Y;
+
+    [turf, apron].forEach((mesh) => {
+      mesh.receiveShadow = true;
+      wetGrounds.push(mesh);
+      scene.add(mesh);
+    });
+    createGrass();
+  }
+  const TRENCH_END = 119;
+
+  // ------------------------------------------- 1. procedural instancing
+
+  function createGrass() {
+    // One clump is a handful of bent, tapered blades
+    const blades = 7, position = [], normal = [], along = [], index = [];
+    for (let i = 0; i < blades; i++) {
+      const angle = (i / blades) * Math.PI * 2 + random();
+      const distance = 0.12 + random() * 0.55;
+      const x = Math.cos(angle * 2.3) * distance, z = Math.sin(angle * 2.3) * distance;
+      const height = 0.75 + random() * 0.55, width = 0.1 + random() * 0.05;
+      const dx = Math.cos(angle), dz = Math.sin(angle);
+      const bend = 0.2 + random() * 0.35;
+      const at = (h, side) => [
+        x + dx * width * side * (1 - h * 0.8) - dz * bend * h * h,
+        height * h,
+        z + dz * width * side * (1 - h * 0.8) + dx * bend * h * h,
+      ];
+      const first = i * 5;
+      index.push(first, first + 1, first + 2, first, first + 2, first + 3, first + 3, first + 2, first + 4);
+      [[0, -1], [0, 1], [0.55, 1], [0.55, -1], [1, 0]].forEach(([h, side]) => {
+        position.push(...at(h, side));
+        const n = new THREE.Vector3(-dz * 0.45, 1, dx * 0.45).normalize();
+        normal.push(n.x, n.y, n.z);
+        along.push(h);
+      });
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(position), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(normal), 3));
+    geometry.setIndex(index);
+    geometry.setAttribute("along", new THREE.BufferAttribute(new Float32Array(along), 1));
+
+    const count = SETTINGS.grassClumps;
+    const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const mesh = new THREE.InstancedMesh(geometry, material, count);
+    const dummy = new THREE.Object3D();
+    // Jittered grid: random looking, but without bald spots
+    const columns = Math.ceil(Math.sqrt(count)), cell = 197 / columns;
+    for (let i = 0; i < count; i++) {
+      dummy.position.set(
+        ((i % columns) + random()) * cell - 98.5,
+        GROUND_Y,
+        (Math.floor(i / columns) + random()) * cell - 98.5
+      );
+      dummy.rotation.y = random() * Math.PI * 2;
+      const size = 0.75 + random() * 0.5;
+      dummy.scale.set(size, size * (0.8 + random() * 0.4), size);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+
+    material.onBeforeCompile = function (shader) {
+      shader.uniforms.uMasks = shared.markings;
+      shader.uniforms.uTime = time;
+      shader.uniforms.uPushers = shared.pushers;
+      Object.assign(shader.uniforms, lampUniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+          ${PITCH_GLSL}
+          uniform float uTime;
+          ${LAMP_GLSL}
+          uniform vec3 uBeamPosition[2], uBeamDirection[2];
+          // Blades are about a pixel wide, so lighting them per vertex is enough
+          vec3 floodlight(int i, vec3 p, vec3 n, vec3 view) {
+            vec3 toLight = uLightPosition[i] - p;
+            float d = length(toLight);
+            toLight /= d;
+            float cone = smoothstep(${Math.cos(0.98).toFixed(4)}, ${Math.cos(0.98 * 0.45).toFixed(4)}, -dot(toLight, uLightDirection[i]));
+            float wrap = saturate(dot(n, toLight) * 0.8 + 0.2);
+            float shine = pow(saturate(dot(n, normalize(toLight + view))), 24.0) * 0.45;
+            return uLightColor[i] * cone * pow(d, -1.35) * (wrap + shine) * 0.3183;
+          }
+          attribute float along;
+          varying vec3 vBlade;`
+        )
+        .replace(
+          "#include <project_vertex>",
+          `vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
+          gl_Position = projectionMatrix * mvPosition;`
+        )
+        .replace(
+          "#include <begin_vertex>",
+          `// Work in world space, so that wind and wheels push every blade the same way
+          vec3 root = instanceMatrix[3].xyz;
+          vec3 transformed = (instanceMatrix * vec4(position, 1.0)).xyz;
+          vec4 masks = texture2D(uMasks, maskUv(root.xz));
+          float stripe = mowing(root.z);
+          float bendAmount = along * along;
+
+          // Mower direction, then gusts of wind travelling over the pitch
+          transformed.x += stripe * 0.32 * bendAmount;
+          float gust = vnoise(root.xz * 0.045 + vec2(uTime * 0.9, uTime * 0.35));
+          float flutter = sin(uTime * 5.0 + root.x * 1.7 + root.z * 2.3);
+          transformed.xz += vec2(0.42, 0.18) * bendAmount * (gust * 0.9 + flutter * 0.08);
+
+          // Cars and the ball flatten the grass (w = radius)
+          for (int i = 0; i < 3; i++) {
+            vec2 away = root.xz - uPushers[i].xz;
+            float reach = 1.0 - smoothstep(uPushers[i].w * 0.6, uPushers[i].w, length(away));
+            reach *= step(uPushers[i].y, uPushers[i].w + 2.0);
+            transformed.xz += normalize(away + 0.001) * reach * bendAmount * 0.8;
+            transformed.y = mix(transformed.y, root.y, reach * 0.65);
+          }
+          // Drowned in puddles
+          transformed.y = mix(transformed.y, root.y - 0.4, smoothstep(0.15, 0.6, masks.g));
+
+          float patches = vnoise(root.xz * 0.09) * 0.6 + vnoise(root.xz * 0.4) * 0.4;
+          float tint = hash12(root.xz * 3.7);
+          vec3 tip = mix(vec3(0.15, 0.25, 0.045), vec3(0.085, 0.235, 0.04), patches);
+          tip = mix(tip, vec3(0.32, 0.28, 0.1), step(0.94, tint) * 0.7);
+          tip *= (0.8 + 0.4 * tint) * (1.0 + stripe * 0.2);
+          vBlade = mix(tip * 0.16, tip, smoothstep(0.0, 0.85, along));
+          vBlade = mix(vBlade, vec3(0.75) * (0.4 + 0.6 * along), smoothstep(0.25, 0.7, masks.r) * 0.85);
+
+          vec3 bladeNormal = normalize(mat3(instanceMatrix) * normal);
+          bladeNormal = normalize(bladeNormal + vec3(stripe * 0.12, 0.0, 0.0));
+          vec3 view = normalize(cameraPosition - transformed);
+          vec3 shadowPoint = root + vec3(0.0, 0.9, 0.0);
+          vec3 light = vec3(0.05, 0.07, 0.11);
+          light += floodlight(0, transformed, bladeNormal, view) * lit(tShadow0, uShadowMatrix[0], shadowPoint);
+          light += floodlight(1, transformed, bladeNormal, view) * lit(tShadow1, uShadowMatrix[1], shadowPoint);
+          light += floodlight(2, transformed, bladeNormal, view) * lit(tShadow2, uShadowMatrix[2], shadowPoint);
+          light += floodlight(3, transformed, bladeNormal, view) * lit(tShadow3, uShadowMatrix[3], shadowPoint);
+          for (int i = 0; i < 2; i++) {
+            vec3 fromBeam = transformed - uBeamPosition[i];
+            float d = length(fromBeam);
+            float cone = smoothstep(0.878, 0.995, dot(fromBeam / d, uBeamDirection[i]));
+            light += vec3(0.86, 0.91, 1.0) * cone * 34.0 * pow(max(d, 2.0), -1.35) * saturate(1.0 - d / 90.0);
+          }
+          vBlade *= light * contactShade(root);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vBlade;")
+        .replace("#include <color_fragment>", "diffuseColor.rgb = vBlade;");
+    };
+    mesh.frustumCulled = false;
+    mesh.layers.set(LAYER_MAIN_ONLY);
+    scene.add(mesh);
+    stats.grassBlades = count * blades;
+  }
+
+  // ------------------------------------------------------- walls and goals
+
+  // Hides a physics box and puts a textured one in its place
+  function dressBox(collider, kind) {
+    const lib = materials();
+    const { width, height, depth } = collider.geometry.parameters;
+    const tile = { wood: 16, metal: 22 }[kind];
+    const upright = kind === "wood" && height > width;
+    const visual = new THREE.Mesh(texturedBox(width, height, depth, tile, upright), lib[kind]);
+    visual.castShadow = visual.receiveShadow = true;
+    hideCollider(collider);
+    collider.add(visual);
+  }
+
+  // Puts glass panes in a steel frame in the place of a physics box
+  function dressGlassWall(collider) {
+    const lib = materials();
+    const { width, height, depth } = collider.geometry.parameters;
+    const { x, z } = collider.position;
+    const alongZ = depth > width, length = Math.max(width, depth);
+    const outward = Math.sign(alongZ ? x : z);
+    // along: position along the wall, across: distance from its middle, outwards
+    const add = (material, size, along, y, across) => {
+      const [w, h, d] = size;
+      const mesh = new THREE.Mesh(new THREE.BoxBufferGeometry(alongZ ? d : w, h, alongZ ? w : d), material);
+      mesh.position.set(alongZ ? across * outward : along, y, alongZ ? along : across * outward);
+      collider.add(mesh);
+      return mesh;
+    };
+    // The pane is flush with the side that the ball bounces off
+    const pane = add(lib.wallGlass, [length, height, 0.4], 0, 0, -0.8);
+    pane.layers.set(LAYER_MAIN_ONLY); // not in the depth pass, or it would hide what is behind it
+    const frame = [
+      add(lib.darkMetal, [length, 1.0, 1.6], 0, 0.5 - height / 2, 0.1),
+      add(lib.darkMetal, [length, 0.4, 1.0], 0, height / 2 - 0.2, -0.4),
+    ];
+    const panes = Math.round(length / 20);
+    for (let i = 0; i <= panes; i++) {
+      frame.push(add(lib.darkMetal, [0.5, height, 0.9], (i / panes - 0.5) * (length - 0.5), 0, 0));
+    }
+    frame.forEach((mesh) => (mesh.castShadow = mesh.receiveShadow = true));
+    hideCollider(collider);
+  }
+
+  function hideCollider(collider) {
+    collider.layers.set(LAYER_HIDDEN);
+    collider.castShadow = collider.receiveShadow = false;
+  }
+
+  function dressLevel(ground) {
+    Object.keys(ground).forEach((name) => {
+      const mesh = ground[name];
+      if (name === "plane") return hideCollider(mesh);
+      const number = Number(name.split("_")[2] || 0);
+      const isGoal = /north|south/.test(name) && number > 2;
+      const isPole = /east|west/.test(name) && number > 0;
+      if (isGoal || isPole) dressBox(mesh, isGoal ? "wood" : "metal");
+      else dressGlassWall(mesh);
+    });
+    createGround();
+    createStands();
+    createGoalDetails();
+  }
+
+  function addStrip(width, height, depth, x, y, z, material) {
+    const strip = new THREE.Mesh(new THREE.BoxBufferGeometry(width, height, depth), material);
+    strip.position.set(x, y, z);
+    scene.add(strip);
+  }
+
+  function createGoalDetails() {
+    const lib = materials();
+    // LED edge along the top of the side walls
+    [-1, 1].forEach((side) => addStrip(0.5, 0.5, 196, side * 97.8, 20.6, 0, lib.stripWhite));
+
+    const netTexture = createNetTexture();
+    [-1, 1].forEach((side) => {
+      const { strip } = teamColors(side > 0 ? 0 : 1);
+      addStrip(115, 0.6, 0.6, 0, 37.2, side * 98.2, strip);
+      addStrip(0.6, 36, 0.6, -57.2, 19, side * 98.2, strip);
+      addStrip(0.6, 36, 0.6, 57.2, 19, side * 98.2, strip);
+
+      // Trench that swallows the ball after a goal
+      const depth = TRENCH_END - 100;
+      const trench = new THREE.Mesh(texturedBox(116, 16, depth, 26), lib.trench);
+      trench.position.set(0, GROUND_Y - 8, side * (100 + depth / 2));
+      scene.add(trench);
+      addStrip(115, 0.4, 0.4, 0, -4, side * (TRENCH_END - 0.4), strip);
+
+      // Net: sloped back and two sides
+      const front = side * 100.5, back = side * (TRENCH_END - 1), top = 38, low = GROUND_Y;
+      const quads = [
+        [[-57, top, front], [57, top, front], [57, low, back], [-57, low, back]],
+        [[-57, top, front], [-57, low, back], [-57, low, front], [-57, low, front]],
+        [[57, top, front], [57, low, back], [57, low, front], [57, low, front]],
+      ];
+      quads.forEach((q, index) => {
+        const position = [], uv = [];
+        [0, 1, 2, 0, 2, 3].forEach((i) => {
+          position.push(...q[i]);
+          const across = index === 0 ? q[i][0] : q[i][2];
+          uv.push(across / 24, (index === 0 && i > 1 ? -4 : q[i][1]) / 24);
+        });
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(position), 3));
+        geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
+        geometry.computeVertexNormals();
+        const net = new THREE.Mesh(
+          geometry,
+          new THREE.MeshStandardMaterial({
+            color: 0xd5dae2, alphaMap: netTexture, transparent: true, opacity: 0.6,
+            side: THREE.DoubleSide, depthWrite: false, roughness: 0.8,
+          })
+        );
+        net.layers.set(LAYER_MAIN_ONLY);
+        scene.add(net);
+      });
+    });
+  }
+
+  function createNetTexture() {
+    const canvas = makeCanvas(256, 256);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2.2;
+    for (let i = 0; i <= 256; i += 32) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0); ctx.lineTo(i, 256);
+      ctx.moveTo(0, i); ctx.lineTo(256, i);
+      ctx.stroke();
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.anisotropy = 8;
+    return texture;
+  }
+
+  // ----------------------------------------------------------- floodlights
+
+  function createFloodlight(light) {
+    const lib = materials();
+    const sx = Math.sign(light.position.x), sz = Math.sign(light.position.z);
+    // Just below the end of the pole's arm, so the arm does not block it
+    light.position.set(sx * 78, 46.6, sz * 75);
+    light.color.setHex(0xffe6c4);
+    // Two strong and two weak lamps: four equal ones would erase the shadows
+    light.intensity = sx * sz > 0 ? 1750 : 620;
+    light.decay = 1.35;
+    light.distance = 420;
+    light.angle = 0.98;
+    light.penumbra = 0.55;
+    light.target.position.set(sx * 14, 0, sz * 20);
+    light.castShadow = true;
+    light.shadow.mapSize.set(SETTINGS.shadowSize, SETTINGS.shadowSize);
+    light.shadow.camera.near = 6;
+    light.shadow.camera.far = 320;
+    light.shadow.bias = -0.0006;
+    light.shadow.normalBias = 0.12;
+    scene.add(light.target);
+    lamps.push(light);
+    lampUniforms.uShadowMatrix.value.push(light.shadow.matrix);
+    lampUniforms.uLightPosition.value.push(light.position);
+    lampUniforms.uLightDirection.value.push(light.target.position.clone().sub(light.position).normalize());
+    lampUniforms.uLightColor.value.push(light.color.clone().multiplyScalar(light.intensity));
+
+    const head = new THREE.Group();
+    const housing = new THREE.Mesh(new THREE.BoxBufferGeometry(9, 7, 1.6), lib.darkMetal);
+    housing.position.z = -0.9;
+    head.add(housing);
+    for (let i = 0; i < 6; i++) {
+      const bulb = new THREE.Mesh(new THREE.CylinderBufferGeometry(1.15, 1.15, 0.3, 16), lib.lamp);
+      bulb.rotation.x = Math.PI / 2;
+      bulb.position.set(((i % 3) - 1) * 2.8, i < 3 ? 1.6 : -1.6, 0);
+      head.add(bulb);
+    }
+    head.position.copy(light.position);
+    head.lookAt(light.target.position);
+    scene.add(head);
+  }
+
+  // ------------------------------------------------------------------- car
+
+  let flakeTexture = null;
+  function paintFlakes() {
+    if (flakeTexture) return flakeTexture;
+    const canvas = makeCanvas(256, 256);
+    const ctx = canvas.getContext("2d");
+    const image = ctx.createImageData(256, 256);
+    for (let i = 0; i < image.data.length; i += 4) {
+      image.data[i] = 128 + (random() - 0.5) * 70;
+      image.data[i + 1] = 128 + (random() - 0.5) * 70;
+      image.data[i + 2] = 255;
+      image.data[i + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+    flakeTexture = new THREE.CanvasTexture(canvas);
+    flakeTexture.wrapS = flakeTexture.wrapT = THREE.RepeatWrapping;
+    flakeTexture.repeat.set(0.5, 0.5);
+    return flakeTexture;
+  }
+
+  function extrude(points, depth, bevel) {
+    const shape = new THREE.Shape();
+    points.forEach((p, i) => {
+      if (i === 0) shape.moveTo(p[0], p[1]);
+      else if (p.length === 4) shape.quadraticCurveTo(p[0], p[1], p[2], p[3]);
+      else shape.lineTo(p[0], p[1]);
+    });
+    const geometry = new THREE.ExtrudeBufferGeometry(shape, {
+      depth: depth - bevel * 2, bevelEnabled: true, bevelSize: bevel,
+      bevelThickness: bevel, bevelSegments: 4, curveSegments: 10,
+    });
+    return geometry.translate(0, 0, -(depth - bevel * 2) / 2);
+  }
+
+  // The front of every car points to -x. A builder gets the kit of its player: the
+  // materials in the player's colours and helpers that add parts to the car.
+  // The wheels are at x = 4.5 and -4.5, z = 6 and -6, y = -2.5, with a radius of 2.
+  const box = (w, h, d) => new THREE.BoxBufferGeometry(w, h, d);
+
+  function createKit(car, colors) {
+    const lib = materials();
+    const add = (geometry, material, x, y, z) => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(x || 0, y || 0, z || 0);
+      mesh.castShadow = mesh.receiveShadow = true;
+      car.add(mesh);
+      return mesh;
+    };
+    // Round bar between two points
+    const tube = (from, to, radius, material) => {
+      const a = new THREE.Vector3(...from), b = new THREE.Vector3(...to);
+      const mesh = add(new THREE.CylinderBufferGeometry(radius, radius, a.distanceTo(b), 10), material);
+      mesh.position.copy(a).add(b).multiplyScalar(0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.sub(a).normalize());
+      return mesh;
+    };
+    const fenders = (material, radius, width) =>
+      [-4.5, 4.5].forEach((x) => [-1, 1].forEach((s) => {
+        const arch = new THREE.Shape();
+        arch.absarc(0, 0, radius, 0.12, Math.PI - 0.12, false);
+        arch.absarc(0, 0, 2.45, Math.PI - 0.12, 0.12, true);
+        const geometry = new THREE.ExtrudeBufferGeometry(arch, {
+          depth: width, bevelEnabled: true, bevelSize: 0.12, bevelThickness: 0.12, bevelSegments: 2, curveSegments: 18,
+        }).translate(0, 0, -width / 2);
+        add(geometry, material, x, -2.5, s * 5.75);
+      }));
+    const exhaust = (x, y, z) => {
+      add(new THREE.CylinderBufferGeometry(0.42, 0.42, 1.2, 14).rotateZ(Math.PI / 2), lib.chrome, x, y, z);
+      add(new THREE.CylinderBufferGeometry(0.3, 0.3, 0.1, 12).rotateZ(Math.PI / 2), lib.exhaust, x + 0.6, y, z);
+    };
+    return { lib, add, tube, fenders, exhaust, ...colors };
+  }
+
+  function buildRover({ lib, add, fenders, exhaust, paint, trim, glow }) {
+    // Body shell, chassis and skirts
+    add(extrude([
+      [-8.9, -1.1], [-9.3, 0.1, -8.4, 0.55], [-5.4, 1.5, -3.6, 1.75], [6.2, 1.75],
+      [7.4, 1.6, 7.3, 0.4], [7.2, -1.1], [-8.9, -1.1],
+    ], 9.6, 0.35), paint);
+    add(box(14.6, 0.9, 8.6), lib.plastic, -0.4, -1.6, 0);
+    add(box(6, 0.7, 10.4), lib.plastic, 0, -1.4, 0);
+    add(box(1.2, 0.35, 10.2), lib.plastic, -9.1, -1.5, 0);
+    add(box(0.5, 1.0, 5.2), lib.plastic, -9.0, -0.4, 0);
+
+    // Centre stripe and hood vents
+    add(box(3.2, 0.08, 2.4), trim, 5.4, 2.13, 0);
+    [-1, 1].forEach((s) => add(box(1.5, 0.12, 1.3), lib.plastic, -4.6, 1.93, s * 2.6).rotation.z = 0.16);
+    fenders(paint, 3.0, 1.6);
+
+    // The cabin and mast fill the high box on top of the physics shape
+    const profile = [[4.7, 1.9], [4.55, 2.4], [3.9, 3.9], [3.3, 4.9], [2.7, 5.25], [0, 5.3]];
+    add(new THREE.LatheBufferGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 40), lib.glass);
+    add(new THREE.TorusBufferGeometry(4.62, 0.22, 10, 40).rotateX(Math.PI / 2), lib.darkMetal, 0, 2.1, 0);
+    add(new THREE.CylinderBufferGeometry(2.55, 2.75, 0.5, 32), paint, 0, 5.4, 0);
+    add(new THREE.CylinderBufferGeometry(2.05, 2.05, 0.35, 32), glow, 0, 5.8, 0);
+    add(new THREE.CylinderBufferGeometry(1.5, 2.1, 1.3, 24), lib.darkMetal, 0, 6.6, 0);
+    add(new THREE.CylinderBufferGeometry(0.14, 0.32, 3.0, 10), lib.chrome, 0, 8.7, 0);
+    add(new THREE.SphereBufferGeometry(0.42, 14, 10), glow, 0, 10.4, 0);
+
+    // Lights, spoiler and exhausts
+    [-1, 1].forEach((s) => {
+      add(box(0.35, 0.5, 2.0), lib.headlight, -8.75, 0.25, s * 3.3).rotation.y = s * 0.18;
+      add(box(0.2, 0.45, 2.8), lib.taillight, 7.62, 0.85, s * 3.0);
+      add(box(0.9, 1.3, 0.25), lib.darkMetal, 6.6, 2.6, s * 3.2);
+      add(box(2.4, 1.1, 0.2), lib.darkMetal, 7.0, 3.3, s * 5);
+      exhaust(7.7, -0.9, s * 2.2);
+    });
+    add(box(2.1, 0.22, 10), paint, 7.0, 3.3, 0).rotation.z = 0.12;
+
+    // Tow bar (the tail in the physics shape)
+    add(new THREE.CylinderBufferGeometry(0.32, 0.45, 5.6, 14).rotateZ(-Math.PI / 2), lib.chrome, 10.4, 0, 0);
+    add(new THREE.SphereBufferGeometry(0.62, 18, 14), lib.chrome, 13.1, 0, 0);
+  }
+
+  function buildRacer({ lib, add, fenders, exhaust, paint, trim, glow }) {
+    // Low wedge; the stripes follow the same line, a little higher
+    const shell = [
+      [-8.9, -1.3], [-9.3, -0.7, -8.6, -0.45], [-5.2, 0.75, -3.0, 0.95], [5.8, 1.25],
+      [7.9, 1.2, 7.9, 0.3], [7.5, -1.3], [-8.9, -1.3],
+    ];
+    add(extrude(shell, 9.4, 0.35), paint);
+    [-1, 1].forEach((s) => add(extrude(shell, 1.3, 0.35), trim, -0.05, 0.07, s * 1.25));
+    add(box(15.4, 0.5, 8.8), lib.plastic, -0.3, -1.75, 0);
+    add(box(1.6, 0.18, 10.4), lib.plastic, -9.0, -1.75, 0);
+    add(box(0.4, 0.5, 5.4), lib.plastic, -9.05, -1.1, 0);
+    fenders(paint, 2.85, 1.5);
+
+    // Side skirts with a light strip under the doors, and air intakes
+    [-1, 1].forEach((s) => {
+      add(box(5.2, 0.5, 1.2), lib.plastic, 0, -1.6, s * 5.0);
+      add(box(4.6, 0.14, 0.14), glow, 0, -1.3, s * 5.6);
+      add(box(2.0, 0.8, 0.3), lib.plastic, 1.2, 0.3, s * 4.72).rotation.z = 0.2;
+    });
+
+    // Teardrop canopy with a painted roof
+    add(extrude([
+      [-3.6, 1.0], [-1.2, 3.1, 1.0, 3.2], [3.6, 3.2, 6.2, 1.3], [-3.6, 1.0],
+    ], 6.2, 0.6), lib.glass);
+    add(extrude([[-0.3, 3.0], [1.0, 3.45, 2.6, 3.2], [2.8, 2.9], [-0.3, 2.9]], 5.2, 0.3), paint);
+    add(box(1.8, 0.3, 0.7), glow, 1.2, 3.68, 0);
+
+    // Lights, rear wing, diffuser and exhausts
+    [-1, 1].forEach((s) => {
+      add(box(1.9, 0.18, 0.5), lib.headlight, -7.5, 0.32, s * 3.4).rotation.set(0, s * 0.5, 0.3);
+      add(box(0.7, 2.0, 0.25), lib.darkMetal, 7.0, 2.2, s * 2.8);
+      add(box(2.6, 1.3, 0.2), paint, 7.3, 3.4, s * 5.2);
+      add(box(1.4, 0.7, 0.15), lib.darkMetal, 7.6, -1.4, s * 1.2);
+      add(box(1.4, 0.7, 0.15), lib.darkMetal, 7.6, -1.4, s * 3.2);
+      exhaust(7.7, -0.6, s * 0.7);
+    });
+    add(box(2.3, 0.2, 10.4), trim, 7.2, 3.3, 0).rotation.z = 0.16;
+    add(box(0.2, 0.3, 8.0), lib.taillight, 8.15, 0.5, 0);
+  }
+
+  function buildTruck({ lib, add, tube, fenders, paint, trim, glow }) {
+    // Hood and lower body
+    add(extrude([
+      [-8.4, -1.6], [-9.0, -0.4, -8.8, 1.2], [-8.6, 2.1, -7.4, 2.15], [7.9, 2.15],
+      [8.1, 2.1], [8.1, -1.6], [-8.4, -1.6],
+    ], 9.2, 0.35), paint);
+    add(box(15.6, 0.9, 8), lib.plastic, 0, -2.1, 0);
+    [-1, 1].forEach((s) => add(box(12.4, 0.6, 0.1), trim, 0.6, 1.4, s * 4.62));
+    add(box(3.4, 0.16, 3.4), trim, -6.4, 2.54, 0);
+    fenders(lib.plastic, 3.2, 1.9);
+
+    // Cab
+    add(extrude([[-5.0, 2.4], [-3.4, 6.2], [1.0, 6.4], [1.5, 2.4], [-5.0, 2.4]], 7.8, 0.3), lib.glass);
+    add(box(5.0, 0.55, 8.4), paint, -1.2, 6.9, 0);
+    [-1, 1].forEach((s) => {
+      add(box(6.6, 1.5, 0.35), paint, -1.6, 3.1, s * 4.0);
+      add(box(0.55, 4.2, 0.4), paint, 1.3, 4.7, s * 3.95);
+      add(box(0.45, 4.4, 0.4), paint, -4.25, 4.6, s * 3.95).rotation.z = -0.4;
+      add(box(0.4, 1.1, 1.0), lib.plastic, -3.9, 4.0, s * 4.9);
+    });
+    add(box(0.5, 4.6, 8.0), paint, 1.6, 4.4, 0);
+
+    // Loading bed
+    add(box(6.0, 0.12, 7.6), lib.plastic, 5.1, 2.6, 0);
+    [-1, 1].forEach((s) => add(box(6.6, 1.3, 0.5), paint, 5.0, 3.1, s * 4.3));
+    add(box(0.5, 1.3, 9.1), paint, 8.2, 3.1, 0);
+    add(new THREE.CylinderBufferGeometry(1.7, 1.7, 0.9, 24), lib.rubber, 5.2, 3.2, 0);
+    add(new THREE.CylinderBufferGeometry(1.0, 1.0, 1.0, 20), lib.chrome, 5.2, 3.2, 0);
+
+    // Grille, bull bar, stacks and lights
+    add(box(0.3, 1.7, 5.0), lib.plastic, -9.1, 0.9, 0);
+    [-0.6, 0.9, 2.2].forEach((y) => tube([-9.9, y, -4], [-9.9, y, 4], 0.24, lib.chrome));
+    [-1, 1].forEach((s) => {
+      [2.1, 4].forEach((z) => tube([-9.9, -1.2, s * z], [-9.9, 2.2, s * z], 0.24, lib.chrome));
+      add(box(0.35, 1.0, 1.4), lib.headlight, -9.15, 1.0, s * 3.6);
+      add(box(0.25, 1.1, 0.7), lib.taillight, 8.5, 1.3, s * 3.9);
+      tube([2.5, 2.4, s * 3.7], [2.5, 7.9, s * 3.7], 0.36, lib.chrome);
+      add(new THREE.CylinderBufferGeometry(0.26, 0.26, 0.1, 12), lib.exhaust, 2.5, 7.92, s * 3.7);
+    });
+    [-2.7, -0.9, 0.9, 2.7].forEach((z) => add(box(0.5, 0.6, 1.1), lib.headlight, -3.3, 7.55, z));
+    add(box(0.7, 0.35, 7.4), glow, -2.0, 7.35, 0);
+    add(box(0.4, 0.8, 9.4), lib.chrome, 8.7, -1.3, 0);
+  }
+
+  function buildBuggy({ lib, add, tube, fenders, paint, trim, glow }) {
+    // Open tub with a short nose
+    add(extrude([
+      [-6.6, -1.2], [-7.2, -0.4, -6.0, 0.2], [-3.6, 1.2, -2.6, 1.2], [-2.2, 0.5], [3.0, 0.5],
+      [3.5, 1.4], [5.8, 1.2], [6.2, -0.8], [5.2, -1.3], [-6.6, -1.2],
+    ], 6.4, 0.35), paint);
+    add(extrude([[-6.0, 0.3], [-3.6, 1.3, -2.7, 1.3], [-2.7, 1.0], [-6.0, 0.0]], 1.8, 0.3), trim, 0, 0.12, 0);
+    add(box(12, 0.5, 6), lib.plastic, 0, -1.7, 0);
+    fenders(paint, 2.8, 1.5);
+
+    // Roll cage
+    const bar = (a, b) => tube(a, b, 0.24, trim);
+    [-1, 1].forEach((s) => {
+      const z = s * 3.1;
+      bar([-2.7, 1.2, z], [-1.0, 5.6, z]);
+      bar([-1.0, 5.6, z], [2.8, 5.8, z]);
+      bar([2.8, 5.8, z], [5.4, 1.4, z]);
+      bar([2.8, 5.8, z], [2.8, 0.8, z]);
+      bar([-2.4, 2.2, z], [2.8, 2.6, z]);
+      bar([-1.0, 5.6, z], [2.8, 5.8, -z]);
+      tube([-4.5, -1.0, s * 3.2], [-4.5, -2.4, s * 5.4], 0.22, lib.darkMetal);
+      tube([4.5, -1.0, s * 3.2], [4.5, -2.4, s * 5.4], 0.22, lib.darkMetal);
+      tube([-4.5, 0.6, s * 3.0], [-4.5, -1.9, s * 5.2], 0.3, lib.chrome);
+      tube([4.5, 0.9, s * 3.0], [4.5, -1.9, s * 5.2], 0.3, lib.chrome);
+      // Round lamps on the nose
+      add(new THREE.CylinderBufferGeometry(0.8, 0.65, 0.7, 20).rotateZ(Math.PI / 2), lib.darkMetal, -6.1, 1.1, s * 2.1);
+      add(new THREE.CylinderBufferGeometry(0.62, 0.62, 0.1, 20).rotateZ(Math.PI / 2), lib.headlight, -6.5, 1.1, s * 2.1);
+      add(box(0.2, 0.5, 1.0), lib.taillight, 6.55, 0.6, s * 2.4);
+      tube([4.6, 1.6, s * 1.4], [7.2, 2.6, s * 1.4], 0.34, lib.chrome);
+    });
+    [[-1.0, 5.6], [2.8, 5.8], [-2.7, 1.2]].forEach(([x, y]) => bar([x, y, -3.1], [x, y, 3.1]));
+    add(box(0.5, 0.45, 4.6), glow, -1.0, 6.05, 0);
+
+    // Driver, seat and engine
+    add(box(0.7, 3.0, 2.8), lib.plastic, 2.0, 2.0, 0).rotation.z = -0.15;
+    add(new THREE.CylinderBufferGeometry(0.8, 1.1, 2.0, 14), lib.rubber, 1.0, 2.0, 0);
+    add(new THREE.SphereBufferGeometry(0.95, 24, 18), paint, 0.9, 3.7, 0);
+    add(box(0.5, 0.5, 1.3), lib.glass, 0.2, 3.75, 0);
+    add(new THREE.TorusBufferGeometry(0.7, 0.12, 8, 20).rotateY(Math.PI / 2), lib.plastic, -1.0, 2.0, 0);
+    add(box(2.2, 1.3, 2.6), lib.darkMetal, 4.5, 2.0, 0);
+    [-0.6, 0.6].forEach((z) => add(new THREE.CylinderBufferGeometry(0.4, 0.4, 0.7, 14), lib.chrome, 4.3, 2.9, z));
+
+    // Antenna
+    tube([5.6, 1.4, 2.4], [6.2, 8.0, 2.4], 0.07, lib.chrome);
+    add(new THREE.SphereBufferGeometry(0.35, 12, 10), glow, 6.2, 8.1, 2.4);
+  }
+
+  const CAR_MODELS = {
+    rover: { build: buildRover, beam: [-9.4, 0.6], wheelWidth: 1 },
+    racer: { build: buildRacer, beam: [-9.2, 0.3], wheelWidth: 1.15 },
+    truck: { build: buildTruck, beam: [-10.2, 1.0], wheelWidth: 1.5 },
+    buggy: { build: buildBuggy, beam: [-7, 1.1], wheelWidth: 1.35 },
+  };
+
+  // Everything that has the colours of a player. Changing the colours of these
+  // materials recolours the car, its goal and its supporters without rebuilding them.
+  const teams = [0, 1].map((player) => ({ paint: playerLook(player).paint, colors: null }));
+
+  function teamColors(player) {
+    const team = teams[player];
+    if (!team.colors) {
+      team.colors = {
+        paint: new THREE.MeshPhysicalMaterial({
+          metalness: 0.35, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.05,
+          normalMap: paintFlakes(), normalScale: new THREE.Vector2(0.18, 0.18),
+        }),
+        trim: new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 1 }),
+        rim: new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.7 }),
+        glow: emissiveMaterial(0xffffff, 5),
+        strip: emissiveMaterial(0xffffff, 5),
+      };
+      paintTeam(player);
+    }
+    return team.colors;
+  }
+
+  function paintTeam(player) {
+    const { paint, colors } = teams[player];
+    const color = new THREE.Color(paint.color).convertSRGBToLinear();
+    const trim = new THREE.Color(paint.trim).convertSRGBToLinear();
+    colors.paint.color.copy(color).multiplyScalar(0.55);
+    colors.trim.color.copy(trim).multiplyScalar(0.7);
+    // Dark trim still needs rims that stand out from the tyres
+    colors.rim.color.copy(trim).lerp(new THREE.Color(0.55, 0.58, 0.62), 0.35);
+    [colors.glow, colors.strip].forEach((material) => {
+      material.emissive.setHex(paint.glow[0]);
+      material.emissiveIntensity = paint.glow[1];
+    });
+  }
+
+  function setPaints(paints) {
+    paints.forEach((paint, player) => {
+      teams[player].paint = paint;
+      teamColors(player);
+      paintTeam(player);
+    });
+    paintCrowd();
+    if (excitement.value === 0) drawBoards(matchBoards());
+  }
+
+  // Tyre with tread blocks and a five spoke rim. The axle is the y axis.
+  function buildWheel(rim) {
+    const lib = materials();
+    const wheel = new THREE.Group();
+    const add = (geometry, material, cast) => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = Boolean(cast);
+      mesh.receiveShadow = true;
+      wheel.add(mesh);
+    };
+    const tyre = [[1.35, -0.62], [1.8, -0.66], [1.95, -0.48], [1.97, 0], [1.95, 0.48], [1.8, 0.66], [1.35, 0.62]];
+    add(new THREE.LatheBufferGeometry(tyre.map(([r, y]) => new THREE.Vector2(r, y)), 36), lib.rubber, true);
+    const tread = [], spokes = [];
+    for (let i = 0; i < 26; i++) {
+      const g = new THREE.BoxBufferGeometry(0.12, 0.42, 0.26);
+      g.translate(1.98, i % 2 ? 0.3 : -0.3, 0).rotateY((i / 26) * Math.PI * 2);
+      tread.push(g);
+    }
+    add(mergeGeometries(tread), lib.rubber);
+    [-1, 1].forEach((side) => {
+      for (let i = 0; i < 5; i++) {
+        const g = new THREE.BoxBufferGeometry(1.25, 0.14, 0.34);
+        g.translate(0.72, side * 0.48, 0).rotateY((i / 5) * Math.PI * 2);
+        spokes.push(g);
+      }
+      spokes.push(new THREE.CylinderBufferGeometry(0.34, 0.34, 0.2, 14).translate(0, side * 0.52, 0));
+      const lip = new THREE.TorusBufferGeometry(1.36, 0.09, 8, 32).rotateX(Math.PI / 2).translate(0, side * 0.56, 0);
+      spokes.push(lip);
+    });
+    add(mergeGeometries(spokes), rim);
+    add(new THREE.CylinderBufferGeometry(1.36, 1.36, 0.6, 28), lib.darkMetal);
+    return wheel;
+  }
+
+  const headlights = [];
+  const carVisuals = [];
+  const tracked = [];
+
+  function createHeadlight() {
+    const beam = new THREE.SpotLight(0xdce8ff, 260, 90, 0.5, 0.8, 1.35);
+    beam.target.position.set(-40, -7, 0);
+    return beam;
+  }
+
+  // Attaches the visuals to a robot. After a respawn the same visuals are moved to the
+  // new colliders; only the body is built again, and only for another type of car.
+  function dressRobot(number, parts, carId) {
+    const player = number - 1, colors = teamColors(player);
+    if (!carVisuals[player]) {
+      carVisuals[player] = { wheels: [0, 1, 2, 3].map(() => buildWheel(colors.rim)) };
+      headlights[player] = createHeadlight();
+    }
+    const visuals = carVisuals[player];
+    if (visuals.carId !== carId) {
+      if (visuals.body) visuals.body.traverse((part) => part.isMesh && part.geometry.dispose());
+      const model = CAR_MODELS[carId], beam = headlights[player];
+      visuals.carId = carId;
+      visuals.body = new THREE.Group();
+      model.build(createKit(visuals.body, colors));
+      beam.position.set(model.beam[0], model.beam[1], 0);
+      visuals.body.add(beam, beam.target);
+      visuals.wheels.forEach((wheel) => wheel.scale.set(1, model.wheelWidth, 1));
+    }
+    parts.body.traverse((object) => object._physijs && hideCollider(object));
+    parts.body.add(visuals.body);
+    [parts.wheel_fl, parts.wheel_fr, parts.wheel_bl, parts.wheel_br].forEach((collider, i) => {
+      hideCollider(collider);
+      collider.add(visuals.wheels[i]);
+    });
+    tracked[number] = { object: parts.body, radius: 8.5 };
+  }
+
+  // ------------------------------------------------------------------ ball
+
+  // Classic 32 panel football, computed from the 12 pentagon and 20 hexagon centres
+  function createBallMaterial() {
+    const phi = (1 + Math.sqrt(5)) / 2;
+    const centres = [];
+    [[0, 1, phi], [1, phi, 0], [phi, 0, 1]].forEach(([a, b, c]) => {
+      [1, -1].forEach((s) => [1, -1].forEach((t) => {
+        const v = a === 0 ? [0, s * b, t * c] : b === 0 ? [s * a, 0, t * c] : [s * a, t * b, 0];
+        centres.push({ v: new THREE.Vector3(...v).normalize(), pentagon: true });
+      }));
+    });
+    const inverse = 1 / phi;
+    [1, -1].forEach((s) => [1, -1].forEach((t) => {
+      [1, -1].forEach((u) => centres.push({ v: new THREE.Vector3(s, t, u).normalize() }));
+      centres.push({ v: new THREE.Vector3(0, s * inverse, t * phi).normalize() });
+      centres.push({ v: new THREE.Vector3(s * inverse, t * phi, 0).normalize() });
+      centres.push({ v: new THREE.Vector3(s * phi, 0, t * inverse).normalize() });
+    }));
+
+    const width = 1024, height = 512;
+    const heights = new Float32Array(width * height), pentagon = new Uint8Array(width * height);
+    const dir = new THREE.Vector3();
+    for (let y = 0; y < height; y++) {
+      const theta = ((y + 0.5) / height) * Math.PI;
+      for (let x = 0; x < width; x++) {
+        const p = ((x + 0.5) / width) * Math.PI * 2;
+        dir.set(-Math.cos(p) * Math.sin(theta), Math.cos(theta), Math.sin(p) * Math.sin(theta));
+        let best = -9, second = -9, isPentagon = false;
+        for (let i = 0; i < 32; i++) {
+          const c = centres[i];
+          // The offset makes pentagons smaller than hexagons, as on a real ball
+          const d = dir.dot(c.v) - (c.pentagon ? 0.018 : 0);
+          if (d > best) { second = best; best = d; isPentagon = Boolean(c.pentagon); }
+          else if (d > second) second = d;
+        }
+        const i = y * width + x;
+        heights[i] = smoothstep(0, 0.02, best - second);
+        pentagon[i] = isPentagon ? 1 : 0;
+      }
+    }
+    const color = makeCanvas(width, height), normal = makeCanvas(width, height);
+    const cc = color.getContext("2d"), nc = normal.getContext("2d");
+    const ci = cc.createImageData(width, height), ni = nc.createImageData(width, height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        const dirt = 0.9 + 0.1 * noise2(x * 0.05, y * 0.05);
+        const shade = (pentagon[i] ? 18 : 196) * (0.35 + 0.65 * heights[i]) * dirt;
+        ci.data.set([shade, shade, shade * 1.0, 255], i * 4);
+        const left = heights[y * width + ((x + width - 1) % width)], right = heights[y * width + ((x + 1) % width)];
+        const upper = heights[Math.max(0, y - 1) * width + x], lower = heights[Math.min(height - 1, y + 1) * width + x];
+        const nx = (left - right) * 1.6, ny = (lower - upper) * 1.6;
+        const l = 1 / Math.hypot(nx, ny, 1);
+        ni.data.set([(nx * l * 0.5 + 0.5) * 255, (ny * l * 0.5 + 0.5) * 255, (l * 0.5 + 0.5) * 255, 255], i * 4);
+      }
+    }
+    cc.putImageData(ci, 0, 0);
+    nc.putImageData(ni, 0, 0);
+    const map = new THREE.CanvasTexture(color), normalMap = new THREE.CanvasTexture(normal);
+    map.encoding = THREE.sRGBEncoding;
+    map.anisotropy = normalMap.anisotropy = 8;
+    map.wrapS = normalMap.wrapS = THREE.RepeatWrapping;
+    return new THREE.MeshPhysicalMaterial({
+      map, normalMap, roughness: 0.42, metalness: 0, clearcoat: 0.55, clearcoatRoughness: 0.22,
+    });
+  }
+
+  let ballVisual = null;
+  function dressBall(collider) {
+    if (!ballVisual) {
+      ballVisual = new THREE.Mesh(new THREE.SphereBufferGeometry(5, 64, 40), createBallMaterial());
+      ballVisual.castShadow = ballVisual.receiveShadow = true;
+    }
+    hideCollider(collider);
+    collider.add(ballVisual);
+    tracked[0] = { object: collider, radius: 5 };
+  }
+
+  // ------------------------------------------------- sky and image lighting
+
+  const SKY_COLOR = [0.46, 0.58, 0.6];
+  function createSky() {
+    const generator = new THREE.PMREMGenerator(renderer);
+    generator.compileEquirectangularShader();
+    new THREE.RGBELoader()
+      .setDataType(THREE.HalfFloatType)
+      .load("./images/pbr/belfast_sunset_puresky.hdr", (texture) => {
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        texture.wrapS = THREE.RepeatWrapping;
+        const sky = new THREE.Mesh(
+          new THREE.SphereBufferGeometry(2400, 48, 24),
+          new THREE.MeshBasicMaterial({ map: texture, side: THREE.BackSide, depthWrite: false, fog: false })
+        );
+        sky.material.color.fromArray(SKY_COLOR);
+        sky.rotation.y = Math.PI / 4; // keeps the sun disc itself out of all four views
+        sky.renderOrder = -10;
+        sky.frustumCulled = false;
+        scene.add(sky);
+        scene.environment = generator.fromEquirectangular(texture).texture;
+        generator.dispose();
+        stats.sky = true;
+      });
+    // Soft bounce light, so that shadows are never completely black
+    scene.add(new THREE.HemisphereLight(0x6f86b8, 0x1c1e24, 0.9));
+  }
+
+  // -------------------------------------------------------- post processing
+
+  const FULLSCREEN_VERTEX = `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+  function fullscreenPass(fragmentShader, uniforms, defines) {
+    const material = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERTEX, fragmentShader, uniforms, defines: defines || {},
+      depthTest: false, depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneBufferGeometry(2, 2), material);
+    quad.frustumCulled = false;
+    const quadScene = new THREE.Scene();
+    quadScene.add(quad);
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    return {
+      uniforms: material.uniforms,
+      render(target) {
+        renderer.setRenderTarget(target);
+        renderer.render(quadScene, quadCamera);
+      },
+    };
+  }
+
+  // 5. Marches through the air above the pitch and adds up the light of the
+  //    four floodlights, using their shadow maps so that objects cut the beams
+  const VOLUMETRIC_FRAGMENT = `
+    #include <common>
+    ${LAMP_GLSL}
+    varying vec2 vUv;
+    uniform sampler2D tDepth;
+    uniform mat4 uInverseViewProjection;
+    uniform vec3 uCamera;
+    uniform float uConeCos, uPenumbraCos, uDecay, uTime, uDensity;
+
+    float hash(vec3 p) {
+      p = fract(p * 0.1031);
+      p += dot(p, p.zyx + 31.32);
+      return fract((p.x + p.y) * p.z);
+    }
+    float noise3(vec3 p) {
+      vec3 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+        mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+    }
+    float beam(int i, vec3 p, vec3 ray, vec3 position, vec3 direction) {
+      vec3 toPoint = p - position;
+      float d = length(toPoint);
+      toPoint /= d;
+      float cone = smoothstep(uConeCos, uPenumbraCos, dot(toPoint, direction));
+      // Mist scatters light mostly forwards (Henyey-Greenstein, g = 0.45)
+      float g = 0.45;
+      float phase = (1.0 - g * g) / pow(1.0 + g * g + 2.0 * g * dot(ray, toPoint) * -1.0, 1.5) * 0.0796;
+      return cone * phase * pow(max(d, 5.0), -uDecay);
+    }
+    void main() {
+      float depth = texture2D(tDepth, vUv).x;
+      vec4 world = uInverseViewProjection * vec4(vec3(vUv, depth) * 2.0 - 1.0, 1.0);
+      world.xyz /= world.w;
+      vec3 ray = world.xyz - uCamera;
+      float sceneDistance = length(ray);
+      ray /= sceneDistance;
+
+      // Only the volume around the arena contains lit mist
+      vec3 inverseRay = 1.0 / ray;
+      vec3 a = (vec3(-134.0, 0.0, -134.0) - uCamera) * inverseRay;
+      vec3 b = (vec3(134.0, 56.0, 134.0) - uCamera) * inverseRay;
+      vec3 lo = min(a, b), hi = max(a, b);
+      float start = max(max(max(lo.x, lo.y), lo.z), 0.0);
+      float end = min(min(min(hi.x, hi.y), hi.z), sceneDistance);
+      if (end <= start) { gl_FragColor = vec4(0.0); return; }
+
+      float stepSize = (end - start) / float(STEPS);
+      // Interleaved gradient noise hides the steps; the blur afterwards removes it
+      float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      vec3 sum = vec3(0.0);
+      for (int s = 0; s < STEPS; s++) {
+        vec3 p = uCamera + ray * (start + (float(s) + jitter) * stepSize);
+        float mist = exp(-p.y / 42.0) * (0.45 + 1.1 * noise3(p * 0.035 + vec3(uTime * 0.12, -uTime * 0.03, uTime * 0.07)));
+        vec3 light = vec3(0.0);
+        light += uLightColor[0] * beam(0, p, ray, uLightPosition[0], uLightDirection[0]) * lit(tShadow0, uShadowMatrix[0], p);
+        light += uLightColor[1] * beam(1, p, ray, uLightPosition[1], uLightDirection[1]) * lit(tShadow1, uShadowMatrix[1], p);
+        light += uLightColor[2] * beam(2, p, ray, uLightPosition[2], uLightDirection[2]) * lit(tShadow2, uShadowMatrix[2], p);
+        light += uLightColor[3] * beam(3, p, ray, uLightPosition[3], uLightDirection[3]) * lit(tShadow3, uShadowMatrix[3], p);
+        sum += light * mist * stepSize;
+      }
+      gl_FragColor = vec4(sum * uDensity, 1.0);
+    }`;
+
+  const BLUR_FRAGMENT = `
+    varying vec2 vUv;
+    uniform sampler2D tInput;
+    uniform vec2 uStep;
+    void main() {
+      vec3 c = texture2D(tInput, vUv).rgb * 0.227027;
+      c += (texture2D(tInput, vUv + uStep * 1.3846).rgb + texture2D(tInput, vUv - uStep * 1.3846).rgb) * 0.3162162;
+      c += (texture2D(tInput, vUv + uStep * 3.2308).rgb + texture2D(tInput, vUv - uStep * 3.2308).rgb) * 0.0702703;
+      gl_FragColor = vec4(c, 1.0);
+    }`;
+
+  const COMBINE_FRAGMENT = `
+    varying vec2 vUv;
+    uniform sampler2D tScene, tBeams;
+    void main() {
+      vec3 color = texture2D(tScene, vUv).rgb + texture2D(tBeams, vUv).rgb;
+      gl_FragColor = vec4(clamp(color, 0.0, 60.0), 1.0);
+    }`;
+
+  // 6. HDR image in, finished sRGB image out
+  const GRADE_FRAGMENT = `
+    varying vec2 vUv;
+    uniform sampler2D tInput;
+    uniform float uExposure, uContrast, uSaturation, uVignette, uGrain, uTime, uAspect;
+    uniform vec3 uLift, uGamma, uGain, uShadowTint, uHighlightTint;
+
+    // ACES filmic curve (fit by Stephen Hill)
+    vec3 aces(vec3 color) {
+      const mat3 inputMatrix = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
+      const mat3 outputMatrix = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
+      color = inputMatrix * color;
+      vec3 a = color * (color + 0.0245786) - 0.000090537;
+      vec3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
+      return clamp(outputMatrix * (a / b), 0.0, 1.0);
+    }
+    vec3 toSRGB(vec3 c) {
+      return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+    }
+    void main() {
+      vec3 color = texture2D(tInput, vUv).rgb * uExposure;
+      vec2 centred = (vUv - 0.5) * vec2(mix(1.0, uAspect, 0.35), 1.0);
+      color *= mix(1.0, smoothstep(0.95, 0.25, length(centred)), uVignette);
+
+      color = toSRGB(aces(color));
+      color = pow(max(color * uGain + uLift * (1.0 - color), 0.0), 1.0 / uGamma);
+      float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+      // Split toning: cool shadows, warm highlights
+      color += uShadowTint * (1.0 - smoothstep(0.0, 0.5, luma)) + uHighlightTint * smoothstep(0.45, 1.0, luma);
+      color = mix(vec3(luma), color, uSaturation);
+      color = mix(color, color * color * (3.0 - 2.0 * color), uContrast);
+
+      float grain = fract(sin(dot(gl_FragCoord.xy + fract(uTime) * 61.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      gl_FragColor = vec4(clamp(color + grain * uGrain, 0.0, 1.0), 1.0);
+    }`;
+
+  function Pipeline() {
+    const hdr = {
+      type: THREE.HalfFloatType, format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, stencilBuffer: false,
+    };
+    const flat = Object.assign({}, hdr, { depthBuffer: false });
+    const isWebGL2 = renderer.capabilities.isWebGL2;
+    const sceneTarget = new (isWebGL2 ? THREE.WebGLMultisampleRenderTarget : THREE.WebGLRenderTarget)(4, 4, hdr);
+    if (isWebGL2) sceneTarget.samples = 4;
+    const depthTarget = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    depthTarget.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
+    const beamsA = new THREE.WebGLRenderTarget(4, 4, flat);
+    const beamsB = new THREE.WebGLRenderTarget(4, 4, flat);
+    const combined = new THREE.WebGLRenderTarget(4, 4, flat);
+    const graded = new THREE.WebGLRenderTarget(4, 4, {
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
+    });
+    const depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false });
+    const reflection = new PlanarReflection(4, 4);
+
+    const volumetric = fullscreenPass(VOLUMETRIC_FRAGMENT, Object.assign({}, lampUniforms, {
+      tDepth: { value: depthTarget.depthTexture },
+      uInverseViewProjection: { value: new THREE.Matrix4() },
+      uCamera: { value: camera.position },
+      uConeCos: { value: Math.cos(0.62) },
+      uPenumbraCos: { value: Math.cos(0.3) },
+      uDecay: { value: 2.0 },
+      uDensity: { value: 0.05 },
+      uTime: time,
+    }), { STEPS: SETTINGS.volumetricSteps });
+    const blur = fullscreenPass(BLUR_FRAGMENT, { tInput: { value: null }, uStep: { value: new THREE.Vector2() } });
+    const combine = fullscreenPass(COMBINE_FRAGMENT, {
+      tScene: { value: sceneTarget.texture }, tBeams: { value: beamsA.texture },
+    });
+
+    // 4. Bloom. The stock pass uses 8 bit buffers, which would clip HDR lamps.
+    const bloom = new THREE.UnrealBloomPass(
+      new THREE.Vector2(256, 256), SETTINGS.bloom.strength, SETTINGS.bloom.radius, SETTINGS.bloom.threshold
+    );
+    [bloom.renderTargetBright, ...bloom.renderTargetsHorizontal, ...bloom.renderTargetsVertical]
+      .forEach((target) => (target.texture.type = THREE.HalfFloatType));
+
+    const grade = fullscreenPass(GRADE_FRAGMENT, {
+      tInput: { value: combined.texture },
+      uExposure: { value: SETTINGS.exposure },
+      uLift: { value: new THREE.Vector3(0.0, 0.004, 0.012) },
+      uGamma: { value: new THREE.Vector3(1.0, 1.0, 1.02) },
+      uGain: { value: new THREE.Vector3(1.03, 1.0, 0.97) },
+      uShadowTint: { value: new THREE.Vector3(-0.012, 0.0, 0.02) },
+      uHighlightTint: { value: new THREE.Vector3(0.02, 0.006, -0.018) },
+      uContrast: { value: 0.28 },
+      uSaturation: { value: 1.08 },
+      uVignette: { value: 0.55 },
+      uGrain: { value: 0.022 },
+      uAspect: { value: 1 },
+      uTime: time,
+    });
+    const antialias = fullscreenPass(
+      THREE.FXAAShader.fragmentShader, THREE.UniformsUtils.clone(THREE.FXAAShader.uniforms)
+    );
+    antialias.uniforms.tDiffuse.value = graded.texture;
+    this.grade = grade.uniforms;
+    this.volumetric = volumetric.uniforms;
+    this.bloom = bloom;
+
+    this.setSize = function () {
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      const w = size.x, h = size.y, hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
+      const bw = Math.ceil(w / 3), bh = Math.ceil(h / 3);
+      [sceneTarget, combined, graded].forEach((target) => target.setSize(w, h));
+      [depthTarget, beamsA, beamsB].forEach((target) => target.setSize(bw, bh));
+      reflection.setSize(hw, hh);
+      bloom.setSize(hw, hh); // the pass halves this again
+      antialias.uniforms.resolution.value.set(1 / w, 1 / h);
+      grade.uniforms.uAspect.value = w / h;
+      flashScale.value = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    };
+
+    this.render = function () {
+      renderer.shadowMap.needsUpdate = true; // once per frame, in the first render
+      reflection.render();
+
+      const background = scene.overrideMaterial;
+      scene.overrideMaterial = depthMaterial;
+      camera.layers.disable(LAYER_MAIN_ONLY);
+      renderer.setRenderTarget(depthTarget);
+      renderer.clear();
+      renderer.render(scene, camera);
+      scene.overrideMaterial = background;
+
+      camera.layers.enable(LAYER_MAIN_ONLY);
+      renderer.setRenderTarget(sceneTarget);
+      renderer.clear();
+      renderer.render(scene, camera);
+      stats.triangles = renderer.info.render.triangles;
+
+      const u = volumetric.uniforms;
+      lamps.forEach((lamp, i) => (lampUniforms["tShadow" + i].value = lamp.shadow.map.texture));
+      u.uInverseViewProjection.value
+        .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+        .getInverse(u.uInverseViewProjection.value);
+      volumetric.render(beamsA);
+      for (let i = 0; i < 2; i++) {
+        blur.uniforms.tInput.value = beamsA.texture;
+        blur.uniforms.uStep.value.set((i + 1) / beamsA.width, 0);
+        blur.render(beamsB);
+        blur.uniforms.tInput.value = beamsB.texture;
+        blur.uniforms.uStep.value.set(0, (i + 1) / beamsA.height);
+        blur.render(beamsA);
+      }
+      combine.render(combined);
+      bloom.render(renderer, null, combined, 0, false);
+      grade.render(graded);
+      antialias.render(null);
+    };
+  }
+
+  // ---------------------------------------------------------- frame control
+
+  const stats = { frames: 0, fps: 0, resolutionScale: 1 };
+  let lastFrame = 0, slowTime = 0, slowFrames = 0;
+
+  function resize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    // Narrow windows get a wider lens, so that the whole pitch stays in view
+    const half = Math.tan((35 * Math.PI) / 360) * Math.max(1, 1.5 / camera.aspect);
+    camera.fov = Math.min(100, (Math.atan(half) * 360) / Math.PI);
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, SETTINGS.maxPixelRatio) * stats.resolutionScale);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    pipeline.setSize();
+  }
+
+  // Lowers the resolution step by step when the computer cannot keep up
+  function adaptResolution(now) {
+    const delta = now - lastFrame;
+    lastFrame = now;
+    if (delta > 250 || stats.frames < 90) return; // loading, or a background tab
+    slowTime += delta;
+    if (++slowFrames < 45) return;
+    stats.fps = Math.round((1000 * slowFrames) / slowTime);
+    slowTime = slowFrames = 0;
+    if (QUALITY === "auto" && stats.fps < 50 && stats.resolutionScale > 0.5) {
+      stats.resolutionScale = Math.max(0.5, stats.resolutionScale * 0.85);
+      resize();
+    }
+  }
+
+  return {
+    stats,
+    dressLevel,
+    setBoards,
+    setPaints,
+    celebrate,
+    dressRobot,
+    dressBall,
+    createFloodlight,
+    get pipeline() { return pipeline; },
+
+    createRenderer() {
+      renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+      renderer.physicallyCorrectLights = true;
+      renderer.autoClear = false;
+      renderer.info.autoReset = true;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.setClearColor(0x05070c);
+      return renderer;
+    },
+
+    // Call once the scene has its lights, level and cars
+    start(mainCamera) {
+      camera = mainCamera;
+      createSky();
+      pipeline = new Pipeline();
+      resize();
+      window.addEventListener("resize", resize);
+    },
+
+    setScene(mainScene) {
+      scene = mainScene;
+    },
+
+    render(now) {
+      time.value = now / 1000;
+      animated.forEach((update) => update(time.value));
+      tracked.forEach(({ object, radius }, i) => {
+        const p = object.position;
+        shared.pushers.value[i].set(p.x, p.y, p.z, radius);
+      });
+      if (excitement.value > 0) {
+        excitement.value = Math.max(0, excitement.value - Math.min(0.1, (now - lastFrame) / 1000) / 4);
+        if (excitement.value === 0) drawBoards(matchBoards());
+      }
+      headlights.forEach((beam, i) => {
+        beam.updateWorldMatrix(true, false);
+        beam.target.updateWorldMatrix(true, false);
+        const from = lampUniforms.uBeamPosition.value[i].setFromMatrixPosition(beam.matrixWorld);
+        lampUniforms.uBeamDirection.value[i].setFromMatrixPosition(beam.target.matrixWorld).sub(from).normalize();
+      });
+      pipeline.render();
+      stats.frames++;
+      adaptResolution(now);
+    },
+  };
+})();

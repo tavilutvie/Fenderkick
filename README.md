@@ -1,1 +1,56 @@
+# Fenderkick
+
+Car football for two players on one keyboard, in the browser. Push the ball into the other player's goal, use the glass walls to pass around their car, and be the first to reach the goal limit.
+
+Built with [three.js](https://threejs.org) and [Physijs](https://github.com/chandlerprall/Physijs). It started as a final project for a computer graphics course.
+
+## Play
+
+There is nothing to install or build, but the game has to come from a web server. It also needs an internet connection, because three.js is loaded from a CDN.
+
+```sh
+python3 -m http.server 8000
+```
+
+Then open <http://localhost:8000>.
+
+## Controls
+
+| | Player 1 | Player 2 |
+|---|---|---|
+| Forward / back | `W` / `S` | `I` / `K` |
+| Left / right | `A` / `D` | `J` / `L` |
+
+`1`–`4` change the camera, `Esc` pauses, `M` mutes and `F` toggles full screen. The menus work with the mouse or with the arrow keys and `Enter`.
+
+## Cars
+
+| Car | |
+|---|---|
+| Rover | Good at everything |
+| Racer | Fastest, but easy to push around |
+| Truck | Slow, but hard to stop |
+| Buggy | Light and quick to turn |
+
+Each player also picks one of six colours, which their goal, supporters and scoreboard take over. A match can have a time limit; a draw then goes to a golden goal.
+
+## Code
+
+| File | What it does |
+|---|---|
+| `main.js` | Sets up the scene and runs the frame loop |
+| `match.js` | Rules and flow of a match, and the camera |
+| `classes.js` | Physics of the cars, the ball and the arena |
+| `garage.js` | Car types and colour themes |
+| `graphics.js` | Models, stadium, lighting, reflections and post-processing |
+| `ui.js`, `style.css` | Menus and in-game display |
+| `sound.js` | Synthesised sound effects |
+| `settings.js` | Preferences saved in the browser |
+
+If the game is slow, choose Settings → Graphics → Low.
+
+## Credits
+
+Textures and sky are from [Poly Haven](https://polyhaven.com) (CC0); see [images/pbr/CREDITS.md](images/pbr/CREDITS.md).
+
 [![Open in Visual Studio Code](https://classroom.github.com/assets/open-in-vscode-c66648af7eb3fe8bc4f294546bfd86ef473780cde1dea487d3c4ff354943c9ae.svg)](https://classroom.github.com/online_ide?assignment_repo_id=9228804&assignment_repo_type=AssignmentRepo)

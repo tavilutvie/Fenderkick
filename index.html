@@ -3,20 +3,232 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="theme-color" content="#070b14" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='16' height='32' fill='%23f6b40c'/%3E%3Crect x='16' width='16' height='32' fill='%23e2411a'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23fff'/%3E%3C/svg%3E" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&family=Saira:wght@400;500;600&display=swap" />
         <link rel="stylesheet" href="style.css" />
-        <title>FP Grafkom</title>
-    </head> 
+        <title>Fenderkick – Car football for two</title>
+    </head>
     <body>
-        <div class="scoreboard">
-            <span class="firstScore">0</span>
-            <span class="dash">-</span>
-            <span class="secondScore">0</span>
+        <!-- LOADING -->
+        <section id="loading" class="loading" aria-label="Loading">
+            <h1 class="loading-title">Fenderkick</h1>
+            <div class="loading-track" role="progressbar" aria-label="Loading the stadium" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="loading-bar" id="loading-bar"></div>
+            </div>
+            <p id="loading-text">Loading the stadium</p>
+            <button type="button" class="button" id="loading-retry" hidden>Reload the page</button>
+        </section>
+
+        <!-- IN-GAME DISPLAY -->
+        <div id="hud" class="hud" hidden>
+            <div class="scoreboard">
+                <span class="score-name team-0" id="hud-name-0"></span>
+                <span class="score firstScore" id="hud-score-0">0</span>
+                <span class="clock">
+                    <span id="hud-clock">0:00</span>
+                    <small id="hud-target"></small>
+                </span>
+                <span class="score secondScore" id="hud-score-1">0</span>
+                <span class="score-name team-1" id="hud-name-1"></span>
+            </div>
+            <button type="button" class="hud-pause" id="hud-pause" aria-label="Pause">
+                <span></span><span></span>
+            </button>
+            <p class="hud-hint" id="hud-hint"><kbd>1</kbd>–<kbd>4</kbd> camera <kbd>Esc</kbd> pause</p>
+            <div class="notice team-0" id="notice-0" hidden></div>
+            <div class="notice team-1" id="notice-1" hidden></div>
         </div>
+
+        <!-- KICKOFF -->
+        <div id="kickoff" class="kickoff" hidden>
+            <div class="keys-card team-0" id="kickoff-keys-0"></div>
+            <div class="countdown" id="countdown" aria-hidden="true"></div>
+            <div class="keys-card team-1" id="kickoff-keys-1"></div>
+        </div>
+
+        <!-- GOAL, GOLDEN GOAL, FULL TIME -->
+        <div id="banner" class="banner" hidden>
+            <strong id="banner-title"></strong>
+            <span id="banner-text"></span>
+        </div>
+        <div id="toast" class="toast" hidden></div>
+        <p id="announcer" class="visually-hidden" aria-live="polite"></p>
+        <canvas id="confetti" class="confetti" hidden></canvas>
+
+        <!-- MAIN MENU -->
+        <section class="screen side" data-screen="menu" aria-label="Main menu" hidden>
+            <h1 class="game-title" aria-label="Fenderkick">Fender<br />kick</h1>
+            <p class="lead">Car football for two. One ball, one keyboard.</p>
+            <nav class="menu">
+                <button type="button" data-action="setup" data-autofocus>Play</button>
+                <button type="button" data-action="help">How to play</button>
+                <button type="button" data-action="settings">Settings</button>
+                <button type="button" data-action="fullscreen" data-fullscreen-label>Full screen</button>
+            </nav>
+            <p class="warning" id="keyboard-warning" hidden>This game needs a keyboard, and it looks like you are on a touch device.</p>
+            <p class="footnote"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Enter</kbd> select</p>
+        </section>
+
+        <!-- MATCH SETUP -->
+        <section class="screen side wide" data-screen="setup" aria-label="New match" hidden>
+            <h2>New match</h2>
+            <form id="setup-form" autocomplete="off">
+                <div class="players">
+                    <div class="player team-0" data-player="0">
+                        <label for="name-0">Player 1</label>
+                        <input id="name-0" type="text" maxlength="12" spellcheck="false" />
+                    </div>
+                    <div class="player team-1" data-player="1">
+                        <label for="name-1">Player 2</label>
+                        <input id="name-1" type="text" maxlength="12" spellcheck="false" />
+                    </div>
+                </div>
+                <div class="rules">
+                    <fieldset class="segmented">
+                        <legend>Goals to win</legend>
+                        <label><input type="radio" name="goals" value="3" /><span>3</span></label>
+                        <label><input type="radio" name="goals" value="5" /><span>5</span></label>
+                        <label><input type="radio" name="goals" value="10" /><span>10</span></label>
+                    </fieldset>
+                    <fieldset class="segmented">
+                        <legend>Time limit</legend>
+                        <label><input type="radio" name="minutes" value="0" /><span>None</span></label>
+                        <label><input type="radio" name="minutes" value="2" /><span>2 min</span></label>
+                        <label><input type="radio" name="minutes" value="5" /><span>5 min</span></label>
+                    </fieldset>
+                </div>
+                <p class="hint" id="setup-summary"></p>
+                <div class="row">
+                    <button type="submit" class="button primary" data-autofocus>Kick off</button>
+                    <button type="button" class="button" data-action="back">Back</button>
+                </div>
+            </form>
+        </section>
+
+        <!-- HOW TO PLAY -->
+        <section class="screen side wide" data-screen="help" aria-label="How to play" hidden>
+            <h2>How to play</h2>
+            <p>Push the ball into the goal lit in the other player's colour. It counts once the ball drops into the trench behind the goal line.</p>
+            <div class="players">
+                <div class="player team-0">
+                    <h3>Player 1</h3>
+                    <div class="keys" data-keys="0"></div>
+                    <p id="help-goal-0"></p>
+                </div>
+                <div class="player team-1">
+                    <h3>Player 2</h3>
+                    <div class="keys" data-keys="1"></div>
+                    <p id="help-goal-1"></p>
+                </div>
+            </div>
+            <dl class="key-list">
+                <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>Change camera</dd></div>
+                <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
+                <div><dt><kbd>M</kbd></dt><dd>Sound on or off</dd></div>
+                <div><dt><kbd>F</kbd></dt><dd>Full screen</dd></div>
+            </dl>
+            <ul class="tips">
+                <li>The ball rebounds off the walls, so use them to pass around the other car.</li>
+                <li>Stuck on your roof? The car resets itself after 2 seconds.</li>
+                <li>If time runs out on a draw, the next goal wins.</li>
+            </ul>
+            <div class="row"><button type="button" class="button primary" data-action="back" data-autofocus>Back</button></div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section class="screen side wide" data-screen="settings" aria-label="Settings" hidden>
+            <h2>Settings</h2>
+            <form id="settings-form">
+                <div class="slider">
+                    <label for="volume">Sound volume</label>
+                    <output id="volume-value" for="volume"></output>
+                    <input id="volume" type="range" min="0" max="100" step="10" />
+                </div>
+                <fieldset class="segmented">
+                    <legend>Camera at kickoff</legend>
+                    <label><input type="radio" name="view" value="1" /><span>1</span></label>
+                    <label><input type="radio" name="view" value="2" /><span>2</span></label>
+                    <label><input type="radio" name="view" value="3" /><span>3</span></label>
+                    <label><input type="radio" name="view" value="4" /><span>4</span></label>
+                </fieldset>
+                <fieldset class="segmented">
+                    <legend>Graphics</legend>
+                    <label><input type="radio" name="quality" value="auto" /><span>Auto</span></label>
+                    <label><input type="radio" name="quality" value="high" /><span>High</span></label>
+                    <label><input type="radio" name="quality" value="low" /><span>Low</span></label>
+                </fieldset>
+                <p class="hint" id="quality-hint"></p>
+                <div class="row">
+                    <button type="button" class="button primary" data-action="back" data-autofocus>Done</button>
+                    <button type="button" class="button" id="apply-quality" hidden>Reload with new graphics</button>
+                </div>
+            </form>
+        </section>
+
+        <!-- PAUSE -->
+        <section class="screen side" data-screen="pause" aria-label="Paused" hidden>
+            <h2>Paused</h2>
+            <p class="lead" id="pause-score"></p>
+            <nav class="menu">
+                <button type="button" data-action="resume" data-autofocus>Resume</button>
+                <button type="button" data-action="kickoff">Reset ball and cars</button>
+                <button type="button" data-action="help">How to play</button>
+                <button type="button" data-action="settings">Settings</button>
+                <button type="button" data-action="restart">Restart match</button>
+                <button type="button" data-action="quit">Quit to main menu</button>
+            </nav>
+        </section>
+
+        <!-- CONFIRM -->
+        <section class="screen side" data-screen="confirm" role="alertdialog" aria-labelledby="confirm-title" aria-describedby="confirm-text" hidden>
+            <h2 id="confirm-title"></h2>
+            <p class="lead" id="confirm-text"></p>
+            <div class="row">
+                <button type="button" class="button" data-action="back" data-autofocus>Keep playing</button>
+                <button type="button" class="button danger" id="confirm-yes"></button>
+            </div>
+        </section>
+
+        <!-- RESULT -->
+        <section class="screen side wide result" data-screen="result" aria-label="Result" hidden>
+            <p class="lead" id="result-reason"></p>
+            <h2 class="winner" id="result-winner"></h2>
+            <div class="final">
+                <span class="team-0" id="result-name-0"></span>
+                <strong id="result-score"></strong>
+                <span class="team-1" id="result-name-1"></span>
+            </div>
+            <table class="stats">
+                <caption class="visually-hidden">Match statistics</caption>
+                <tbody id="result-stats"></tbody>
+            </table>
+            <h3>Goals</h3>
+            <ol class="goals" id="result-goals"></ol>
+            <div class="row">
+                <button type="button" class="button primary" data-action="rematch" data-autofocus>Rematch</button>
+                <button type="button" class="button" data-action="setup">Change match</button>
+                <button type="button" class="button" data-action="menu">Main menu</button>
+            </div>
+        </section>
+
+        <script src="settings.js"></script>
+        <script src="garage.js"></script>
+        <script src="sound.js"></script>
+        <script src="ui.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r120/three.js"></script>
         <script type="text/javascript" src="./libs/physi.js"></script>
-        <script src="https://unpkg.com/three@0.120.0/examples/js/controls/OrbitControls.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/dat.gui@0.7.9/build/dat.gui.min.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/loaders/RGBELoader.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/CopyShader.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/shaders/FXAAShader.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/postprocessing/EffectComposer.js"></script>
+        <script src="https://unpkg.com/three@0.120.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+        <script src="graphics.js"></script>
         <script src="classes.js"></script>
+        <script src="match.js"></script>
         <script src="main.js"></script>
     </body>
 </html>
