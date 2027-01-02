@@ -74,11 +74,14 @@ const PAINTS = {
   white: { name: "White", price: 150, color: "#eef1f5", text: "#f4f6fa", solid: "#e8ebf0", ink: "#0a0e18", trim: "#1b2a4a", glow: [0xdfe9ff, 2.4] },
 };
 
-// Only player 2 can be the computer
-const isBot = (player) => player === 1 && Settings.get("controls")[1] === "bot";
+// Only player 2 can be the computer, and only if nobody is connected
+const isBot = (player) => player === 1 && !Online.role && Settings.get("controls")[1] === "bot";
 
-// The saved choice of a player (0 or 1); damaged or old settings fall back to the defaults
-function playerLook(player) {
+// What a player (0 or 1) looks like now: their own choice, or that of the one online
+const playerLook = (player) => Online.look(player) || savedLook(player);
+
+// The saved choice of a player; damaged or old settings fall back to the defaults
+function savedLook(player) {
   const paintId = Shop.chosen("paint", player);
   const carId = CARS[Settings.get("cars")[player]] ? Settings.get("cars")[player] : "rover";
   const [finish, trail, party] = ["finish", "trail", "party"].map((kind) => Shop.chosen(kind, player));

@@ -53,19 +53,23 @@ const UI = (function () {
   }
   function back() {
     if (stack.length > 1) {
-      stack.pop();
+      if (stack.pop() === "online") stopEntering();
       render();
     } else if (stack[0] === "pause") handlers.resume();
-    else if (stack[0] === "setup" || stack[0] === "result") handlers.menu();
+    else if (["setup", "result", "lobby"].includes(stack[0])) handlers.menu();
   }
 
   function confirm(title, text, yes, action) {
     $("confirm-title").textContent = title;
     $("confirm-text").textContent = text;
+    $("confirm-yes").hidden = !yes;
     $("confirm-yes").textContent = yes;
     $("confirm-yes").onclick = action;
+    $("confirm-no").textContent = yes ? "Keep playing" : "OK";
     open("confirm");
   }
+  // Something to know, with nothing to decide
+  const message = (title, text) => confirm(title, text, "", null);
 
   // Arrow keys walk through the controls of the open screen
   function moveFocus(step) {
@@ -149,6 +153,12 @@ const UI = (function () {
     } else if (action === "setup") {
       fillSetup();
       show("setup");
+    } else if (action === "online") {
+      stopEntering();
+      open("online");
+    } else if (action === "create") enterRoom("Creating a room", () => Online.create());
+    else if (action === "copy-link") {
+      copyLink();
     } else if (action === "fullscreen") toggleFullscreen();
     else handlers[action]();
   });
@@ -273,16 +283,20 @@ const UI = (function () {
     );
   });
 
+  // Colours that were not bought yet are only in the shop
+  function showOwnedPaints(form, name) {
+    const paints = [...form.querySelectorAll(`[name="${name}"]`)];
+    paints.forEach((input) => (input.parentElement.hidden = input.disabled = !Shop.owns("paint", input.value)));
+    paints[0].closest(".paints").style.setProperty("--count", paints.filter((input) => !input.disabled).length);
+  }
+
   // Shows the saved cars and colours, here and everywhere else in the interface
   function applyLooks() {
     [0, 1].forEach((player) => {
       const { car, carId, paint, paintId } = playerLook(player);
       setupForm.elements["car-" + player].value = carId;
       setupForm.elements["paint-" + player].value = paintId;
-      // Colours that were not bought yet are only in the shop
-      const paints = [...setupForm.querySelectorAll(`[name="paint-${player}"]`)];
-      paints.forEach((input) => (input.parentElement.hidden = input.disabled = !Shop.owns("paint", input.value)));
-      paints[0].closest(".paints").style.setProperty("--count", paints.filter((input) => !input.disabled).length);
+      showOwnedPaints(setupForm, "paint-" + player);
       $("name-" + player).placeholder = isBot(player) ? "Bot" : paint.name;
       $("help-goal-" + player).textContent = `Defends the ${paint.name.toLowerCase()} goal`;
 
@@ -328,6 +342,132 @@ const UI = (function () {
     $("bot-levels").hidden = !isBot(1);
   }
 
+  // ---------------------------------------------------------------- online
+
+  const lobbyForm = $("lobby-form");
+  const CAR_PICTURE = (car) => `<svg viewBox="0 0 64 26" aria-hidden="true"><path d="${car.icon}"/>
+    <g stroke="#0b1120" stroke-width="2"><circle cx="16" cy="19" r="6"/><circle cx="48" cy="19" r="6"/></g></svg>`;
+  $("lobby-me").append(
+    radioGroup("cars", "Your car", "my-car", CARS, (car, span) => {
+      span.innerHTML = CAR_PICTURE(car); // fixed text from garage.js
+      span.append(car.name);
+    }),
+    radioGroup("paints", "Your colour", "my-paint", PAINTS, (paint, span, input) => {
+      input.setAttribute("aria-label", paint.name);
+      span.style.setProperty("--swatch", paint.solid);
+      span.style.setProperty("--swatch-ink", paint.ink);
+    })
+  );
+  // The same rules as for a match at one computer
+  $("lobby-rules").append(...[...setupForm.querySelector(".rules").children].map((group) => group.cloneNode(true)));
+
+  function showOnlineStatus(text, isProblem) {
+    $("online-status").textContent = text;
+    $("online-status").classList.toggle("warning", Boolean(isProblem));
+  }
+  let entering = 0; // number of the latest attempt; the results of older ones do not matter
+  const setBusy = (busy) =>
+    document.querySelectorAll("[data-screen=online] [data-busy]").forEach((el) => (el.disabled = busy));
+  function stopEntering() {
+    entering++;
+    setBusy(false);
+    showOnlineStatus("");
+    Online.leave();
+  }
+  // enter: returns a promise, see create() and join() in online.js
+  function enterRoom(text, enter) {
+    const mine = ++entering;
+    setBusy(true);
+    showOnlineStatus(text + " …");
+    enter().then(
+      (entered) => {
+        if (mine !== entering || !entered) return;
+        setBusy(false);
+        showOnlineStatus("");
+        handlers.looks();
+        fillLobby();
+        show("lobby");
+        // Takes a moment, which would be noticed at the first key press after kickoff
+        setTimeout(Sound.unlock, 300);
+      },
+      (error) => {
+        if (mine !== entering) return;
+        setBusy(false);
+        showOnlineStatus(error.message, true);
+        $("room-code").focus();
+      }
+    );
+  }
+  $("join-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    enterRoom("Connecting", () => Online.join($("room-code").value));
+  });
+  $("room-code").addEventListener("input", ({ target }) => (target.value = Online.cleanCode(target.value)));
+
+  function copyLink() {
+    const done = (worked) => toast(worked ? "Link copied" : "Copying is not allowed here. Send the code instead.", 2400);
+    if (navigator.clipboard) navigator.clipboard.writeText(Online.link).then(() => done(true), () => done(false));
+    else done(false);
+  }
+
+  function fillLobby() {
+    const { role, room, me, isConnected } = Online;
+    const root = document.documentElement;
+    if (role) root.dataset.online = role;
+    else delete root.dataset.online;
+    if (!role) return;
+    const other = room.names[1 - me], here = isConnected;
+    $("lobby-code").textContent = Online.code;
+    $("lobby-status").textContent = here
+      ? role === "host" ? `${other} is here. Kick off when you are both ready.` : `You are in. ${other} starts the match.`
+      : "Send the code or the link to the other player. This page has to stay open.";
+    [0, 1].forEach((player) => {
+      const { car } = playerLook(player), card = $("lobby-player-" + player), name = document.createElement("strong");
+      const missing = player !== me && !here;
+      name.textContent = missing ? "Waiting …" : room.names[player];
+      const info = document.createElement("p");
+      info.textContent = missing ? "Nobody has joined yet" : (player === me ? "You, " : "") + car.name.toLowerCase();
+      card.innerHTML = CAR_PICTURE(car);
+      card.classList.toggle("missing", missing);
+      card.append(name, info);
+    });
+    // What the player typed is newer than what came back
+    if (document.activeElement !== $("my-name")) $("my-name").value = Settings.get("names")[0];
+    $("my-name").placeholder = savedLook(0).paint.name;
+    lobbyForm.elements["my-car"].value = savedLook(0).carId;
+    lobbyForm.elements["my-paint"].value = savedLook(0).paintId;
+    showOwnedPaints(lobbyForm, "my-paint");
+    const taken = me === 1 && savedLook(0).paintId === room.looks[0].paint;
+    setText("lobby-colour", taken ? `${other} has this colour too, so your car is ${playerLook(1).paint.name.toLowerCase()} here.` : "");
+    const { goals, minutes, powers } = room.rules;
+    Object.entries({ goals, minutes, powers: powers ? "on" : "off" }).forEach(([rule, value]) => (lobbyForm.elements[rule].value = value));
+    $("lobby-summary").textContent = describeRules(room.rules) + (powers ? " With power-ups." : " Without power-ups.");
+    $("lobby-start").disabled = !here;
+    setPing(Online.ping);
+  }
+  lobbyForm.addEventListener("input", ({ target }) => {
+    const { name, value } = target;
+    if (target.id === "my-name") Settings.set("names", [value.trim(), Settings.get("names")[1]]);
+    else if (name === "my-car") Settings.set("cars", [value, savedLook(1).carId]);
+    else if (name === "my-paint") Shop.use("paint", 0, value);
+    else if (name === "powers") Settings.set("powers", value === "on");
+    else Settings.set(name, Number(value));
+    if (target.type === "radio") Sound.select();
+    Online.update();
+  });
+  lobbyForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (Online.role === "host") handlers.start();
+  });
+
+  // milliseconds to the other player and back, or null
+  function setPing(ping) {
+    const text = ping === null ? "" : ping + " ms";
+    setText("hud-ping", text);
+    $("hud-ping").classList.toggle("slow", ping > 150);
+    setText("lobby-ping", ping === null ? "" : `Connection: ${text}, ${ping > 150 ? "slow" : ping > 80 ? "fair" : "good"}`);
+  }
+
   // The player whose panel is in use, so that the camera can show that car
   let shownPlayer = null;
   setupForm.addEventListener("focusin", (event) => {
@@ -347,11 +487,11 @@ const UI = (function () {
     const values = setupValues();
     Object.keys(values).forEach((name) => Settings.set(name, values[name]));
   }
+  const describeRules = ({ goals, minutes }) => minutes
+    ? `First to ${goals} goals, or most goals after ${minutes} minutes. A draw goes to a golden goal.`
+    : `First to ${goals} goals wins.`;
   function describeSetup() {
-    const { goals, minutes } = setupValues();
-    $("setup-summary").textContent = minutes
-      ? `First to ${goals} goals, or most goals after ${minutes} minutes. A draw goes to a golden goal.`
-      : `First to ${goals} goals wins.`;
+    $("setup-summary").textContent = describeRules(setupValues());
   }
   function fillSetup() {
     Settings.get("names").forEach((name, i) => ($("name-" + i).value = name));
@@ -600,8 +740,9 @@ const UI = (function () {
 
   // What the card at kickoff shows for a player
   function controlCard(player) {
+    if (Online.role && player !== Online.me) return ["On another computer"];
     if (isBot(player)) return [`${BOT_LEVELS[Settings.get("botLevel")].name} level`];
-    if (!Gamepads.isConnected(player)) return keyDiagram(player);
+    if (!Gamepads.isConnected(player)) return keyDiagram(Online.role ? 0 : player);
     return [["Stick", "Steer"], ["RT", "Drive"], ["LT", "Reverse"]].map(([key, label]) => {
       const cell = document.createElement("div"), cap = document.createElement("kbd");
       cap.textContent = key;
@@ -619,6 +760,22 @@ const UI = (function () {
     },
     open,
     confirm,
+    message,
+    fillLobby,
+    setPing,
+    // Somebody opened a link to a room
+    joinRoom(code) {
+      open("online");
+      $("room-code").value = Online.cleanCode(code);
+      enterRoom("Connecting", () => Online.join(code));
+    },
+    // After an online match. name: who wants a rematch, or null if it is this player
+    // name: the other player, if it is not us who waits. inRoom: they left this screen.
+    setAgain(name, inRoom) {
+      $("result-again").hidden = false;
+      $("result-again").textContent = name ? name + (inRoom ? " is back in the room." : " wants a rematch.") : "Waiting for the other player.";
+      if (name === null) $("result-rematch").disabled = true;
+    },
     toast,
     confetti,
     stopConfetti,
@@ -633,6 +790,7 @@ const UI = (function () {
         const { kind, player } = shopChoice();
         return kind === "trail" ? "trail-" + player : GOODS[kind].each && kind !== "party" ? player : kind;
       }
+      if (stack[stack.length - 1] === "lobby") return "both";
       return stack[stack.length - 1] !== "setup" ? null : shownPlayer === null ? "both" : shownPlayer;
     },
     connect: (actions) => (handlers = actions),
@@ -659,7 +817,7 @@ const UI = (function () {
         const title = document.createElement("strong");
         title.textContent = name;
         const keys = document.createElement("div");
-        keys.className = isBot(i) || Gamepads.isConnected(i) ? "keys plain" : "keys";
+        keys.className = isBot(i) || (Online.role && i !== Online.me) || Gamepads.isConnected(i) ? "keys plain" : "keys";
         keys.append(...controlCard(i));
         $("kickoff-keys-" + i).replaceChildren(title, keys);
       });
@@ -752,6 +910,8 @@ const UI = (function () {
           return item;
         })
       );
+      $("result-again").hidden = true;
+      $("result-rematch").disabled = false;
       const { total, parts } = result.reward;
       $("result-credits").textContent = "+" + total;
       $("result-credits").setAttribute("role", "img");

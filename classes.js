@@ -139,17 +139,22 @@ class gameController {
     }
   }
   static robotControlsInit(robot) {
-    // Yellow drives with WASD, red with IJKL
-    const keys = robot.robotNumber == 1
-      ? { KeyW: "up", KeyA: "left", KeyS: "down", KeyD: "right" }
-      : { KeyI: "up", KeyJ: "left", KeyK: "down", KeyL: "right" };
+    // Yellow drives with WASD, red with IJKL. Online there is only one player at the
+    // keyboard, who can use both or the arrow keys.
+    const wasd = { KeyW: "up", KeyA: "left", KeyS: "down", KeyD: "right" };
+    const ijkl = { KeyI: "up", KeyJ: "left", KeyK: "down", KeyL: "right" };
+    const all = { ...wasd, ...ijkl, ArrowUp: "up", ArrowLeft: "left", ArrowDown: "down", ArrowRight: "right" };
+    const local = robot.robotNumber == 1 ? wasd : ijkl;
+    const keysNow = () => (!Online.role ? local : Online.me === robot.robotNumber - 1 ? all : {});
     const typing = (ev) => ev.target.type === "text";
     document.addEventListener("keydown", (ev) => {
+      const keys = keysNow();
       if (!keys[ev.code] || ev.repeat || ev.metaKey || ev.ctrlKey || typing(ev) || robot.isBot) return;
       robot.held.add(keys[ev.code]);
       robot.applyInput();
     });
     document.addEventListener("keyup", (ev) => {
+      const keys = keysNow();
       if (keys[ev.code] && robot.held.delete(keys[ev.code])) robot.applyInput();
     });
     // A key released in another window never sends its keyup
@@ -218,6 +223,15 @@ class robotWrapper {
     this.carId = carId;
     this.respawn();
   }
+  // What keys and stick ask for together, from -1 to 1
+  controls() {
+    const pressed = (direction) => (this.held.has(direction) ? 1 : 0);
+    const both = (keys, stick) => THREE.MathUtils.clamp(keys + stick, -1, 1);
+    return {
+      drive: both(pressed("up") - pressed("down"), this.stick.drive),
+      steer: both(pressed("left") - pressed("right"), this.stick.steer),
+    };
+  }
   // Held keys are remembered, so a key pressed during the countdown works at once
   setInputEnabled(enabled) {
     this.inputEnabled = enabled;
@@ -233,15 +247,13 @@ class robotWrapper {
   applyInput() {
     const { drive } = CARS[this.carId];
     const canDrive = this.inputEnabled && !this.frozen;
-    const pressed = (direction) => (this.held.has(direction) ? 1 : 0);
-    const both = (keys, stick) => (canDrive ? THREE.MathUtils.clamp(keys + stick, -1, 1) : 0);
+    const { drive: forward, steer } = canDrive ? this.controls() : { drive: 0, steer: 0 };
     const boost = this.turbo ? TURBO.speed : 1;
-    const forward = both(pressed("up") - pressed("down"), this.stick.drive);
     this.throttle = forward;
     if (forward > 0) this.drive(drive.forwardSpeed * boost * forward);
     else if (forward < 0) this.drive(drive.reverseSpeed * boost * forward);
     else this.brake();
-    this.steer(both(pressed("left") - pressed("right"), this.stick.steer) * (this.crossed ? -1 : 1));
+    this.steer(steer * (this.crossed ? -1 : 1));
   }
   setCrossed(on) {
     this.crossed = on;

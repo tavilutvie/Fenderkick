@@ -3,7 +3,8 @@
  * gamepad to the page after one of its buttons has been pressed.
  *
  * Who plays with a gamepad is chosen in the match setup. If both players do, the
- * gamepad that was connected first belongs to player 1.
+ * gamepad that was connected first belongs to player 1. Online, every gamepad
+ * steers the car of whoever sits at this computer.
  */
 const Gamepads = (function () {
   // Button numbers of the standard layout (Xbox names)
@@ -21,6 +22,7 @@ const Gamepads = (function () {
 
   // The gamepad of a player, or undefined
   function of(player) {
+    if (Online.role) return player === Online.me ? connected()[0] : undefined;
     if (Settings.get("controls")[player] !== "gamepad") return undefined;
     return connected()[player === 1 && Settings.get("controls")[0] === "gamepad" ? 1 : 0];
   }

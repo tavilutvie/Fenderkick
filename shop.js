@@ -97,13 +97,16 @@ const Shop = (function () {
       return true;
     },
     // Pays out for a finished match. botLevel: null if two people played.
+    // me: the player at this computer (0 or 1) in an online match, null otherwise.
     // Returns { total, parts: [[label, credits]] }.
-    reward({ goals, winner, botLevel }) {
-      const human = (player) => !(botLevel && player === 1);
+    reward({ goals, winner, botLevel, me }) {
+      const human = (player) => (me === null ? !(botLevel && player === 1) : player === me);
       const scored = goals.filter(({ team, own }) => human(team) && !own).length;
       const parts = [["Match", REWARD.match]];
       if (scored) parts.push([scored === 1 ? "1 goal" : scored + " goals", scored * REWARD.goal]);
-      if (!botLevel) parts.push(["Win", REWARD.win]);
+      if (!botLevel) {
+        if (human(winner) || me === null) parts.push(["Win", REWARD.win]);
+      }
       else if (human(winner)) parts.push([`Beat the ${botLevel} bot`, REWARD.beatBot[botLevel]]);
       const total = parts.reduce((sum, [, value]) => sum + value, 0);
       Settings.set("credits", credits() + total);

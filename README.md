@@ -1,6 +1,6 @@
 # Fenderkick
 
-Car football in the browser, for two players or for one against the bot. Push the ball into the other player's goal, use the glass walls to pass around their car, and be the first to reach the goal limit.
+Car football in the browser, for two players, side by side or online, or for one against the bot. Push the ball into the other player's goal, use the glass walls to pass around their car, and be the first to reach the goal limit.
 
 Built with [three.js](https://threejs.org) and [Physijs](https://github.com/chandlerprall/Physijs). It started as a final project for a computer graphics course.
 
@@ -40,6 +40,18 @@ The names are those of an Xbox gamepad. A joystick without triggers can also dri
 ### Bot
 
 Choose Bot for player 2 to play alone, at an easy, normal or hard level. It drives its car with the same controls as a player, and power-ups work on it too.
+
+## Play online
+
+1. One player chooses Play online → Create a room, and sends the code or the link to the other.
+2. The other player opens the link, or chooses Play online and types the code.
+3. Both pick a name, a car and a colour. The player who created the room sets the rules and kicks off.
+
+Each player drives with `W` `A` `S` `D`, `I` `J` `K` `L`, the arrow keys or a gamepad, and earns credits for their own goals and wins. Either of them can pause. A rematch starts when both want it.
+
+The match runs on the computer of the player who created the room, so the other one sees everything slightly later: the time a message takes there and back, plus about 30 milliseconds. It works best if the player with the faster computer creates the room.
+
+The free [PeerJS](https://peerjs.com) service introduces the two browsers to each other. After that they normally talk directly, which means that each computer can see the other's internet address. Some company and school networks block such connections.
 
 ## Cars
 
@@ -108,6 +120,8 @@ Credits and purchases are saved in the browser. They do not move to another brow
 | `arena.js` | Size of the pitch, walls, goals and floodlights |
 | `powerups.js` | The power-up bubbles and what they do |
 | `bot.js` | The computer opponent |
+| `online.js` | Rooms, the connection between two players, and their messages |
+| `mirror.js` | Shows the match of one computer on the other |
 | `gamepad.js` | Gamepads and joysticks |
 | `garage.js` | Car types and colour themes |
 | `shop.js` | Credits, and what the shop sells |
@@ -120,6 +134,8 @@ Credits and purchases are saved in the browser. They do not move to another brow
 If the game is slow, choose Settings → Graphics → Low.
 
 ## Credits
+
+Online play uses [PeerJS](https://github.com/peers/peerjs) (MIT); see [libs/peerjs.LICENSE.txt](libs/peerjs.LICENSE.txt).
 
 Textures and sky are from [Poly Haven](https://polyhaven.com) (CC0); see [images/pbr/CREDITS.md](images/pbr/CREDITS.md).
 

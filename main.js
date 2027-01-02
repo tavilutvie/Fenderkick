@@ -125,6 +125,12 @@ render = function (now) {
   if (match.state === "loading" && loadingDone && Graphics.stats.frames > 5) {
     match.toMenu();
     UI.loaded();
+    const invitation = new URLSearchParams(location.search).get("room");
+    if (invitation) {
+      // Only once: a reload later should not knock on an old door
+      history.replaceState(null, "", location.pathname);
+      UI.joinRoom(invitation);
+    }
   }
   match.tick(dt);
   Graphics.render(now);

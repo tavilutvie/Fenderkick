@@ -54,6 +54,7 @@
             <button type="button" class="hud-pause" id="hud-pause" aria-label="Pause">
                 <span></span><span></span>
             </button>
+            <p class="hud-ping" id="hud-ping"></p>
             <p class="hud-hint" id="hud-hint"><kbd>1</kbd>–<kbd>4</kbd> camera <kbd>Esc</kbd> pause</p>
             <div class="effects team-0" id="effects-0"></div>
             <div class="effects team-1" id="effects-1"></div>
@@ -80,9 +81,10 @@
         <!-- MAIN MENU -->
         <section class="screen side" data-screen="menu" aria-label="Main menu" hidden>
             <h1 class="game-title" aria-label="Fenderkick">Fender<br />kick</h1>
-            <p class="lead">Car football for two players, or for one against the bot.</p>
+            <p class="lead">Car football for two players, side by side or online, or for one against the bot.</p>
             <nav class="menu">
                 <button type="button" data-action="setup" data-autofocus>Play</button>
+                <button type="button" data-action="online">Play online</button>
                 <button type="button" data-action="shop">Shop <span class="credits" data-credits></span></button>
                 <button type="button" data-action="help">How to play</button>
                 <button type="button" data-action="settings">Settings</button>
@@ -134,6 +136,53 @@
             </form>
         </section>
 
+        <!-- PLAY ONLINE -->
+        <section class="screen side" data-screen="online" aria-label="Play online" hidden>
+            <h2>Play online</h2>
+            <p class="lead">Play against someone on another computer. One of you creates a room, the other joins it with the code.</p>
+            <div class="row"><button type="button" class="button primary" data-action="create" data-busy data-autofocus>Create a room</button></div>
+            <form id="join-form" autocomplete="off">
+                <div class="field">
+                    <label for="room-code">Code of the room</label>
+                    <div class="join">
+                        <input id="room-code" type="text" maxlength="9" spellcheck="false" autocapitalize="characters" data-busy />
+                        <button type="submit" class="button" data-busy>Join</button>
+                    </div>
+                </div>
+            </form>
+            <p id="online-status" aria-live="polite"></p>
+            <p class="hint">You connect directly to each other, so the other player's computer can see your internet address. Play with people you know.</p>
+            <div class="row"><button type="button" class="button" data-action="back">Back</button></div>
+        </section>
+
+        <!-- ONLINE ROOM -->
+        <section class="screen side wide" data-screen="lobby" aria-label="Online room" hidden>
+            <div class="shop-head">
+                <h2>Room <span class="room-code" id="lobby-code"></span></h2>
+                <button type="button" class="button" data-action="copy-link" data-autofocus>Copy link</button>
+            </div>
+            <p id="lobby-status" aria-live="polite"></p>
+            <div class="players">
+                <div class="player seat team-0" id="lobby-player-0"></div>
+                <div class="player seat team-1" id="lobby-player-1"></div>
+            </div>
+            <form id="lobby-form" autocomplete="off">
+                <div class="field">
+                    <label for="my-name">Your name</label>
+                    <input id="my-name" type="text" maxlength="12" spellcheck="false" />
+                </div>
+                <div id="lobby-me"></div>
+                <p class="hint" id="lobby-colour" aria-live="polite"></p>
+                <div class="rules" id="lobby-rules" data-host-only></div>
+                <p class="hint" id="lobby-summary"></p>
+                <div class="row">
+                    <button type="submit" class="button primary" id="lobby-start" data-host-only>Kick off</button>
+                    <button type="button" class="button" data-action="leave">Leave room</button>
+                </div>
+                <p class="hint" id="lobby-ping"></p>
+            </form>
+        </section>
+
         <!-- SHOP -->
         <section class="screen side wide" data-screen="shop" aria-label="Shop" hidden>
             <div class="shop-head">
@@ -176,6 +225,7 @@
                 <div><dt><kbd>F</kbd></dt><dd>Full screen</dd></div>
             </dl>
             <p class="hint"><strong>Gamepad</strong> Steer with the left stick, right trigger or A to drive, left trigger or B to reverse, Y for the next camera, Start to pause. Choose it under New match.</p>
+            <p class="hint"><strong>Online</strong> Drive with W A S D, I J K L, the arrow keys or any gamepad.</p>
             <ul class="tips">
                 <li>Drive through a bubble to use the power-up inside.</li>
                 <li>The ball rebounds off the walls, so use them to pass around the other car.</li>
@@ -241,10 +291,10 @@
             <p class="lead" id="pause-score"></p>
             <nav class="menu">
                 <button type="button" data-action="resume" data-autofocus>Resume</button>
-                <button type="button" data-action="kickoff">Reset ball and cars</button>
+                <button type="button" data-action="kickoff" data-not-guest>Reset ball and cars</button>
                 <button type="button" data-action="help">How to play</button>
                 <button type="button" data-action="settings">Settings</button>
-                <button type="button" data-action="restart">Restart match</button>
+                <button type="button" data-action="restart" data-not-guest>Restart match</button>
                 <button type="button" data-action="quit">Quit to main menu</button>
             </nav>
         </section>
@@ -254,7 +304,7 @@
             <h2 id="confirm-title"></h2>
             <p class="lead" id="confirm-text"></p>
             <div class="row">
-                <button type="button" class="button" data-action="back" data-autofocus>Keep playing</button>
+                <button type="button" class="button" id="confirm-no" data-action="back" data-autofocus>Keep playing</button>
                 <button type="button" class="button danger" id="confirm-yes"></button>
             </div>
         </section>
@@ -275,10 +325,12 @@
             </table>
             <h3>Goals</h3>
             <ol class="goals" id="result-goals"></ol>
+            <p id="result-again" aria-live="polite" hidden></p>
             <div class="row">
-                <button type="button" class="button primary" data-action="rematch" data-autofocus>Rematch</button>
-                <button type="button" class="button" data-action="setup">Change match</button>
-                <button type="button" class="button" data-action="shop">Shop</button>
+                <button type="button" class="button primary" id="result-rematch" data-action="rematch" data-autofocus>Rematch</button>
+                <button type="button" class="button" data-action="setup" data-offline-only>Change match</button>
+                <button type="button" class="button" data-action="shop" data-offline-only>Shop</button>
+                <button type="button" class="button" data-action="lobby" data-online-only>Back to the room</button>
                 <button type="button" class="button" data-action="menu">Main menu</button>
             </div>
         </section>
@@ -289,6 +341,7 @@
         <script src="shop.js"></script>
         <script src="powerups.js"></script>
         <script src="gamepad.js"></script>
+        <script src="online.js"></script>
         <script src="bot.js"></script>
         <script src="sound.js"></script>
         <script src="music.js"></script>
@@ -299,6 +352,7 @@
         <script src="libs/FXAAShader.js"></script>
         <script src="graphics.js"></script>
         <script src="classes.js"></script>
+        <script src="mirror.js"></script>
         <script src="match.js"></script>
         <script src="main.js"></script>
     </body>

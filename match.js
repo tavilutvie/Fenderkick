@@ -1,6 +1,9 @@
 /*
  * The flow of the game: menu, kickoff, play, goal, full time, result.
  * tick() runs once per frame, physicsStep() once per physics step.
+ *
+ * In an online match the host runs all of this and tells the guest what happens. The
+ * guest's match is "mirrored": without physics or rules, it shows what it is told.
  */
 
 // Camera positions on a circle around the pitch
@@ -138,6 +141,8 @@ class Match {
     this.state = "loading";
     this.stateTime = 0;
     this.physicsPaused = false;
+    this.mirrored = false;
+    this.overturned = [0, 0]; // mirrored only: seconds until a car resets
     this.powers = new PowerUps(robots, ball);
     this.reset();
 
@@ -146,10 +151,18 @@ class Match {
 
     UI.connect({
       start: () => this.start(),
-      rematch: () => this.start(),
+      rematch: () => (Online.role ? this.again(Online.me) : this.start()),
+      lobby: () => this.toLobby(),
+      leave: () => {
+        Online.leave();
+        this.toMenu();
+      },
       resume: () => this.resume(),
       pause: () => this.pause(),
-      menu: () => this.toMenu(),
+      menu: () => {
+        if (Online.role) Online.leave();
+        this.toMenu();
+      },
       kickoff: () => {
         this.leavePause();
         this.kickoff();
@@ -157,11 +170,34 @@ class Match {
       restart: () =>
         UI.confirm("Restart the match?", "The score goes back to 0 – 0.", "Restart", () => this.start()),
       quit: () =>
-        UI.confirm("Quit the match?", "The current score will be lost.", "Quit", () => this.toMenu()),
+        UI.confirm("Quit the match?", Online.role ? "It ends for both of you." : "The current score will be lost.", "Quit", () => {
+          if (Online.role) Online.leave();
+          this.toMenu();
+        }),
       looks: () => this.applyLooks(),
       party: (player) => Graphics.celebrate(player, -1),
       view: (number) => this.inMatch() && this.director.setView(number),
       inMatch: () => this.inMatch(),
+    });
+
+    Online.connect({
+      // The room changed: names, cars, colours or rules
+      room: () => {
+        this.applyLooks();
+        UI.fillLobby();
+      },
+      joined: () => {
+        Sound.credits(false);
+        UI.toast(`${Online.room.names[1]} joined`);
+      },
+      ping: () => UI.setPing(Online.ping),
+      snapshot: (buffer) => this.mirrored && Mirror.receive(buffer, this),
+      message: (type, message) => this.follow(type, message),
+      lost: (text) => {
+        if (Online.role) this.toLobby();
+        else this.toMenu();
+        UI.message("The other player is gone", text);
+      },
     });
 
     document.addEventListener("keydown", (event) => {
@@ -169,11 +205,12 @@ class Match {
       if (!number || event.repeat || UI.isOpen() || !this.inMatch()) return;
       this.changeView(number);
     });
-    window.addEventListener("blur", () => this.pause());
+    // Online the match goes on behind another window, as long as the page is visible
+    window.addEventListener("blur", () => !Online.role && this.pause());
     window.addEventListener("gamepadconnected", () => UI.gamepadsChanged("Gamepad connected"));
     window.addEventListener("gamepaddisconnected", () => {
       const missing = [0, 1].some((i) => Settings.get("controls")[i] === "gamepad" && !Gamepads.isConnected(i));
-      if (missing) this.pause();
+      if (missing && !Online.role) this.pause();
       UI.gamepadsChanged("Gamepad disconnected");
     });
     document.addEventListener("visibilitychange", () => document.hidden && this.pause());
@@ -183,6 +220,7 @@ class Match {
   watch(ball) {
     ball.onTouch = (robot, speed) => {
       Sound.hit(speed / 90);
+      Mirror.hit(speed / 90);
       if (this.state !== "playing") return;
       const player = this.robots.indexOf(robot);
       // A push is one touch, not one per physics step
@@ -192,7 +230,10 @@ class Match {
       this.touchedBall = ball;
       this.powers.touch(player, ball);
     };
-    ball.onBounce = (speed) => Sound.hit(speed / 130);
+    ball.onBounce = (speed) => {
+      Sound.hit(speed / 130);
+      Mirror.hit(speed / 130);
+    };
   }
 
   reset() {
@@ -223,6 +264,7 @@ class Match {
     [0, 1].forEach((i) => UI.setNotice(i, null));
   }
   setPhysicsPaused(paused) {
+    if (this.mirrored) paused = true;
     const wasPaused = this.physicsPaused;
     this.physicsPaused = paused;
     if (wasPaused && !paused) scene.simulate(undefined, 2);
@@ -233,15 +275,22 @@ class Match {
   // Gives both players the car and colours they chose
   applyLooks() {
     const looks = [0, 1].map(playerLook);
-    this.names = looks.map(({ paint }, i) => Settings.get("names")[i] || (isBot(i) ? "Bot" : paint.name));
+    const names = Online.room ? Online.room.names : Settings.get("names");
+    this.names = looks.map(({ paint }, i) => names[i] || (isBot(i) ? "Bot" : paint.name));
     this.robots.forEach((robot, i) => robot.changeCar(looks[i].carId));
     Graphics.setLooks(looks);
-    Graphics.setBall(Shop.chosen("ball", 0));
-    Graphics.setBoards(this.names, Settings.get("goals"));
+    Graphics.setBall(Online.room ? Online.room.ball : Shop.chosen("ball", 0));
+    Graphics.setBoards(this.names, this.rules().goals);
     UI.applyLooks();
   }
 
+  rules() {
+    const saved = { goals: Settings.get("goals"), minutes: Settings.get("minutes"), powers: Settings.get("powers") };
+    return Online.room ? Online.room.rules : saved;
+  }
+
   toMenu() {
+    this.mirrored = false;
     this.setPhysicsPaused(false);
     this.setState("menu");
     this.resetPositions();
@@ -253,17 +302,25 @@ class Match {
     UI.show("menu");
     Sound.crowd(0.25);
     this.applyLooks();
+    UI.fillLobby();
   }
 
   start() {
+    if (Online.role === "host" && !Online.isConnected) return;
+    const rules = this.rules();
+    this.mirrored = Online.role === "guest";
+    this.wantsAgain = [false, false];
+    Mirror.forget();
+    Online.report("start", Online.room);
     this.applyLooks();
-    this.goalsToWin = Settings.get("goals");
-    this.timeLimit = Settings.get("minutes") * 60;
-    this.usePowers = Settings.get("powers");
+    this.goalsToWin = rules.goals;
+    this.timeLimit = rules.minutes * 60;
+    this.usePowers = rules.powers;
     this.bot = isBot(1) ? new Bot(1, this.robots, this.powers, Settings.get("botLevel")) : null;
     this.robots.forEach((robot, i) => {
       robot.isBot = isBot(i);
       robot.held.clear();
+      robot.setStick({ drive: 0, steer: 0 });
     });
     this.reset();
     this.setPhysicsPaused(false);
@@ -275,10 +332,11 @@ class Match {
     UI.show(null);
     Sound.crowd(0.6);
     Music.newMatch();
-    this.kickoff();
+    if (!this.mirrored) this.kickoff(); // the host's kickoff comes next
   }
 
   kickoff() {
+    Online.report("kickoff", { time: performance.now() });
     this.resetPositions();
     if (this.bot) this.bot.reset();
     this.lastTouch = null;
@@ -287,14 +345,23 @@ class Match {
     this.updateClock();
   }
 
-  pause() {
+  // by: who wants it. The guest has to ask the host.
+  pause(by = Online.me) {
     if (!this.inMatch() || this.state === "paused") return;
+    if (this.mirrored && by === Online.me) return Online.tell("pause");
+    this.showPause(by);
+  }
+  showPause(by) {
+    Online.report("pause", { by });
     this.pausedState = this.state === "resuming" ? "playing" : this.state;
     this.pausedTime = this.stateTime;
     this.setPhysicsPaused(true);
     this.setState("paused");
     UI.countdown(null);
-    UI.pauseScore(`${this.names[0]} ${this.score.join(" – ")} ${this.names[1]}`);
+    UI.pauseScore(
+      `${this.names[0]} ${this.score.join(" – ")} ${this.names[1]}` +
+      (Online.role && by !== Online.me ? `. ${this.names[by]} paused the match.` : "")
+    );
     UI.show("pause");
     Sound.crowd(0.2);
   }
@@ -303,7 +370,12 @@ class Match {
     UI.show(null);
     Sound.crowd(0.6);
   }
-  resume() {
+  resume(by = Online.me) {
+    if (this.state !== "paused") return;
+    if (this.mirrored && by === Online.me) return Online.tell("resume");
+    // Nothing moves on a page that nobody can see
+    if (document.hidden && Online.role === "host") return Online.report("away");
+    Online.report("resume");
     if (this.pausedState === "playing") {
       // Physics stays frozen during a short countdown
       UI.show(null);
@@ -317,8 +389,12 @@ class Match {
   }
 
   goal(team) {
+    const own = this.lastTouch === 1 - team, double = Boolean(this.powers.active[team].double);
+    Online.report("goal", { team, own, double, clock: this.clock });
+    this.showGoal(team, own, double);
+  }
+  showGoal(team, own, double) {
     const conceded = 1 - team;
-    const own = this.lastTouch === conceded, double = Boolean(this.powers.active[team].double);
     this.score[team] += double ? 2 : 1;
     this.goals.push({ team, own, time: this.clock, score: this.score.slice() });
     this.setState("goal");
@@ -336,6 +412,7 @@ class Match {
   }
 
   finish(reason) {
+    Online.report("finish", { reason });
     this.setState("fulltime");
     this.reason = reason;
     UI.banner("Full time", `${this.names[0]} ${this.score.join(" – ")} ${this.names[1]}`, null);
@@ -344,10 +421,13 @@ class Match {
 
   showResult() {
     const winner = this.score[0] > this.score[1] ? 0 : 1;
+    Online.report("result", { score: this.score, goals: this.goals, stats: this.stats, collected: this.powers.collected });
+    this.mirrored = false;
+    this.setPhysicsPaused(false);
     this.setState("result");
     UI.showHud(false);
     UI.banner(null);
-    const reward = Shop.reward({ goals: this.goals, winner, botLevel: this.bot ? Settings.get("botLevel") : null });
+    const reward = Shop.reward({ goals: this.goals, winner, botLevel: this.bot ? Settings.get("botLevel") : null, me: Online.me });
     Sound.credits(false);
     const [first, second] = this.stats;
     // One unit in the scene is about 25 cm
@@ -370,6 +450,94 @@ class Match {
     this.director.orbit();
     Graphics.celebrate(winner);
     Sound.crowd(0.4);
+  }
+
+  // ----------------------------------------------------------------- online
+
+  // Back to the room, to change something before the next match
+  toLobby() {
+    if (this.state === "result") Online.tell("lobby");
+    else Online.report("lobby");
+    this.toMenu();
+    UI.fillLobby();
+    UI.show("lobby");
+  }
+  // A rematch starts once both want it
+  again(player) {
+    if (this.state !== "result") return;
+    this.wantsAgain[player] = true;
+    if (player === Online.me) Online.tell("again");
+    if (this.wantsAgain[0] && this.wantsAgain[1]) {
+      if (Online.role === "host") this.start();
+    } else UI.setAgain(player === Online.me ? null : this.names[player]);
+  }
+
+  // The guest went back to the room without waiting for the host, who decides there
+  guestInRoom() {
+    if (this.state !== "result") return;
+    if (this.wantsAgain[0]) return this.toLobby();
+    this.wantsAgain[1] = true;
+    UI.setAgain(this.names[1], true);
+  }
+
+  // What the other side says, see ACCEPTS in online.js
+  follow(type, message) {
+    if (type === "again") return this.again(1 - Online.me);
+    if (Online.role === "host") {
+      if (type === "pause") this.pause(1);
+      else if (type === "resume") this.resume(1);
+      else if (type === "lobby") this.guestInRoom();
+      return;
+    }
+    if (type === "start") return this.start();
+    if (type === "lobby") return this.toLobby();
+    // All others belong to a running match
+    if (!this.mirrored) return;
+    if (type === "kickoff") {
+      if (this.state === "paused") this.leavePause();
+      Mirror.clear(message.time);
+      this.kickoff();
+    } else if (type === "play") this.play();
+    else if (type === "goal") {
+      this.clock = Number(message.clock) || 0;
+      this.lastTouch = null;
+      this.showGoal(message.team === 1 ? 1 : 0, Boolean(message.own), Boolean(message.double));
+    } else if (type === "golden") this.goldenGoal();
+    else if (type === "finish") this.finish(String(message.reason).slice(0, 40));
+    else if (type === "result") this.followResult(message);
+    else if (type === "pause") this.showPause(message.by === 0 ? 0 : 1);
+    else if (type === "resume") this.resume(0);
+    else if (type === "away") UI.toast(`${this.names[0]} has the game in the background`);
+    else if (type === "out") UI.toast("Out of play. New ball.");
+    else this.powers.follow(type, message);
+  }
+  followResult({ score, goals, stats, collected }) {
+    const pair = (list) => [0, 1].map((i) => Math.max(0, Number(list && list[i]) || 0));
+    this.score = pair(score);
+    this.powers.collected = pair(collected);
+    this.goals = (Array.isArray(goals) ? goals : []).slice(0, 50).map((goal) => ({
+      team: goal.team === 1 ? 1 : 0, own: Boolean(goal.own), time: Number(goal.time) || 0, score: pair(goal.score),
+    }));
+    this.stats = [0, 1].map((i) => {
+      const { touches, topSpeed, hardestShot } = (stats && stats[i]) || {};
+      return { touches: Number(touches) || 0, topSpeed: Number(topSpeed) || 0, hardestShot: Number(hardestShot) || 0 };
+    });
+    this.showResult();
+  }
+
+  // Instead of tick() and physicsStep()
+  tickMirrored(dt) {
+    if (this.state === "kickoff") {
+      const first = this.goals.length === 0 && this.clock === 0;
+      this.count(first ? 3.6 : 2.4, first ? 1 : 0.7, first);
+    } else if (this.state === "resuming") this.count(1.8, 0.6, false);
+    else if (this.state === "playing") {
+      this.clock += dt;
+      this.showPlay();
+      this.overturned.forEach((left, i) => this.noticeOverturned(i, left || null));
+      if (this.usePowers) this.powers.tickMirrored(dt);
+      if (this.usePowers) [0, 1].forEach((i) => UI.setEffects(i, this.powers.active[i]));
+    }
   }
 
   // ----------------------------------------------------------------- frames
@@ -400,11 +568,16 @@ class Match {
       else if (action === "pause") this.pause();
       else if (action === "camera" && this.inMatch()) this.changeView((this.director.view % 4) + 1);
     });
-    if (UI.isOpen()) return;
+    if (UI.isOpen()) {
+      if (this.mirrored) Online.sendInput({ drive: 0, steer: 0 });
+      return;
+    }
     this.robots.forEach((robot, i) => {
-      if (!robot.isBot) robot.setStick(Gamepads.read(i));
+      if (Online.role === "host" && i === 1) robot.setStick(Online.input);
+      else if (!robot.isBot) robot.setStick(Gamepads.read(i));
       else robot.setStick(this.state === "playing" ? this.bot.tick(dt) : { drive: 0, steer: 0 });
     });
+    if (this.mirrored) Online.sendInput(this.robots[1].controls());
   }
   changeView(number) {
     this.director.setView(number);
@@ -423,38 +596,26 @@ class Match {
   tick(dt) {
     this.readControls(dt);
     Music.setMood(this.musicMood());
+    if (this.mirrored) Mirror.show(this, dt);
     this.director.tick(dt);
     this.stateTime += dt;
+    if (this.mirrored) return this.tickMirrored(dt);
 
     if (this.state === "kickoff") {
       // The first kickoff leaves a little more time to find the keys
       const first = this.goals.length === 0 && this.clock === 0;
-      if (this.count(first ? 3.6 : 2.4, first ? 1 : 0.7, first)) {
-        this.setState("playing");
-        UI.countdown("Go", false);
-        Sound.go();
-      }
+      if (this.count(first ? 3.6 : 2.4, first ? 1 : 0.7, first)) this.play();
     } else if (this.state === "resuming") {
-      if (this.count(1.8, 0.6, false)) {
-        this.setPhysicsPaused(false);
-        this.setState("playing");
-        UI.countdown(null);
-      }
+      if (this.count(1.8, 0.6, false)) this.play();
     } else if (this.state === "playing") {
       this.clock += dt;
-      if (this.stateTime > 0.7) UI.countdown(null);
-      if (this.clock > 8) UI.fadeHint();
-      this.updateClock();
-      this.showOverturned();
+      this.showPlay();
+      this.robots.forEach((robot, i) => this.noticeOverturned(i, robot.overturnedTimeLeft()));
       if (this.usePowers) {
         this.powers.tick(dt);
         [0, 1].forEach((i) => UI.setEffects(i, this.powers.active[i]));
       }
       if (this.timeLimit && !this.golden && this.clock >= this.timeLimit) this.timeUp();
-      else if (this.golden && this.goldenShown && this.clock - this.goldenShown > 2.2) {
-        this.goldenShown = 0;
-        UI.banner(null);
-      }
     } else if (this.state === "goal" && this.stateTime > 2.8) {
       if (this.golden) this.finish("Golden goal");
       else if (Math.max(...this.score) >= this.goalsToWin) this.finish("First to " + this.goalsToWin);
@@ -462,8 +623,32 @@ class Match {
     } else if (this.state === "fulltime" && this.stateTime > 2.2) this.showResult();
   }
 
+  // The countdown is over, after a kickoff or a pause
+  play() {
+    Online.report("play");
+    const kickoff = this.state === "kickoff";
+    this.setPhysicsPaused(false);
+    this.setState("playing");
+    UI.countdown(kickoff ? "Go" : null, false);
+    if (kickoff) Sound.go();
+  }
+  // The display during play
+  showPlay() {
+    if (this.stateTime > 0.7) UI.countdown(null);
+    if (this.clock > 8) UI.fadeHint();
+    this.updateClock();
+    if (this.golden && this.goldenShown && this.clock - this.goldenShown > 2.2) {
+      this.goldenShown = 0;
+      UI.banner(null);
+    }
+  }
+
   timeUp() {
     if (this.score[0] !== this.score[1]) return this.finish("Time is up");
+    this.goldenGoal();
+  }
+  goldenGoal() {
+    Online.report("golden");
     this.golden = true;
     this.goldenShown = this.clock;
     UI.setTarget("Golden goal");
@@ -471,14 +656,13 @@ class Match {
     Sound.whistle(1);
   }
 
-  showOverturned() {
-    this.robots.forEach((robot, i) => {
-      const left = robot.overturnedTimeLeft();
-      UI.setNotice(i, left === null ? null : `${this.names[i]}'s car resets in ${Math.max(1, Math.ceil(left))}`);
-    });
+  noticeOverturned(player, left) {
+    UI.setNotice(player, left === null ? null : `${this.names[player]}'s car resets in ${Math.max(1, Math.ceil(left))}`);
   }
 
   physicsStep() {
+    if (this.mirrored) return;
+    if (Online.isConnected && this.inMatch()) Mirror.send(this);
     const { balls } = this.powers;
     balls.forEach((ball) => ball.rememberVelocity());
     this.robots.forEach((robot) => gameController.checkRobotPosition(robot, this.ball));
@@ -504,7 +688,10 @@ class Match {
         return;
       }
       ball.createBall();
-      if (this.state === "playing") UI.toast("Out of play. New ball.");
+      if (this.state === "playing") {
+        UI.toast("Out of play. New ball.");
+        Online.report("out");
+      }
     });
   }
 }

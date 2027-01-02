@@ -362,6 +362,96 @@ legend,
     font-size: 0.92rem;
     color: var(--muted);
 }
+/* One label with one input, outside of the panels of the players */
+.field {
+    display: grid;
+    gap: 0.45rem;
+}
+.field label {
+    font-weight: 500;
+}
+.field input {
+    width: 100%;
+    min-width: 0;
+    padding: 0.5rem 0.7rem;
+    border: 2px solid var(--line);
+    border-radius: 0.3rem;
+    background: rgba(5, 8, 16, 0.7);
+    font: 600 1.4rem/1.3 var(--display);
+}
+.field input:focus {
+    outline: none;
+    border-color: var(--flood);
+}
+
+/* ---------- Online ---------- */
+.join {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.6rem;
+}
+#room-code {
+    text-transform: uppercase;
+    letter-spacing: 0.2em;
+}
+.room-code {
+    padding: 0.05em 0.3em;
+    letter-spacing: 0.12em;
+    background: var(--flood);
+    color: var(--ink);
+    user-select: all;
+}
+#online-status:empty,
+#lobby-ping:empty {
+    display: none;
+}
+/* The car of each player in the room */
+.seat {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0 1rem;
+}
+.seat svg {
+    grid-row: 1 / 3;
+    width: 4.6rem;
+    fill: var(--team);
+}
+.seat strong {
+    font: 600 1.4rem/1.2 var(--display);
+}
+.seat.missing {
+    opacity: 0.55;
+}
+#lobby-me {
+    display: grid;
+    gap: 0.8rem;
+    --team: var(--flood);
+}
+#lobby-me .cars {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#lobby-me .cars svg {
+    width: 100%;
+    max-width: 4.6rem;
+}
+.hud-ping {
+    position: absolute;
+    left: 1.25rem;
+    top: 1.25rem;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+.hud-ping.slow {
+    color: var(--yellow);
+}
+:root[data-online] [data-offline-only],
+:root:not([data-online]) [data-online-only],
+:root:not([data-online="host"]) [data-host-only],
+:root[data-online="guest"] [data-not-guest] {
+    display: none;
+}
+
 .rules {
     display: grid;
     grid-template-columns: 1fr 1.25fr 0.8fr;
@@ -1002,6 +1092,11 @@ canvas.confetti {
     to { clip-path: inset(0); }
 }
 @media (max-width: 900px) {
+    /* The scoreboard takes the whole width */
+    .hud-ping {
+        left: 0.75rem;
+        top: 4.25rem;
+    }
     .screen,
     .screen.wide {
         background: rgba(5, 8, 16, 0.9);

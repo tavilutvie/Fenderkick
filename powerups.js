@@ -81,6 +81,7 @@ const GIANT_CAR = 1.6, TINY_CAR = 0.6, OIL_GRIP = 0.4;
 const BALL_RADIUS = { normal: 5, giant: 9 };
 const SMALL_GOAL = 24; // half the width that stays open
 
+// Online, the host decides everything here and tells the guest, who shows the same.
 class PowerUps {
   // robots: [player 1, player 2]
   constructor(robots, ball) {
@@ -126,7 +127,10 @@ class PowerUps {
       const { x, z } = robot.robotObj.body.position;
       const reach = 5 + 8 * Math.max(1, robot.size);
       const reached = this.bubbles.find((bubble) => Math.hypot(bubble.x - x, bubble.z - z) < reach);
-      if (reached) this.collect(player, reached);
+      if (reached) {
+        this.collect(player, reached);
+        this.start(player, reached.power);
+      }
 
       const active = this.active[player];
       Object.keys(active).forEach((power) => {
@@ -134,6 +138,10 @@ class PowerUps {
         if (active[power] <= 0) this.stop(player, power);
       });
     });
+    this.warn();
+  }
+  // The goals blink before they switch back
+  warn() {
     const left = Math.max(this.active[0].switch || 0, this.active[1].switch || 0);
     Graphics.warnGoals(left > 0 && left < 2);
   }
@@ -152,19 +160,23 @@ class PowerUps {
       );
       const power = pool[Math.floor(Math.random() * pool.length)];
       this.recent = [power, ...(this.recent || [])].slice(0, 6);
-      this.bubbles.push({ x, z, power, visual: Graphics.createBubble(POWERS[power], x, z) });
+      this.addBubble({ id: (this.lastId = (this.lastId || 0) + 1), x, z, power });
       return;
     }
   }
+  addBubble({ id, x, z, power }) {
+    this.bubbles.push({ id, x, z, power, visual: Graphics.createBubble(POWERS[power], x, z) });
+    Online.report("bubble", { id, x, z, power });
+  }
 
   collect(player, bubble) {
+    Online.report("collect", { player, id: bubble.id });
     this.bubbles.splice(this.bubbles.indexOf(bubble), 1);
     bubble.visual.pop();
     this.collected[player]++;
     const { name, text, on } = POWERS[bubble.power];
     Sound.powerUp(on === "other");
     UI.toast(`${name}: ${text.charAt(0).toLowerCase()}${text.slice(1)}`, 2200);
-    this.start(player, bubble.power);
   }
 
   start(player, power) {
@@ -183,6 +195,7 @@ class PowerUps {
 
   // Makes the cars, the balls and the arena match the active effects
   update() {
+    Online.report("effects", { active: this.active });
     this.robots.forEach((robot, player) => {
       const own = this.active[player], hostile = this.active[1 - player];
       if (robot.turbo !== Boolean(own.turbo)) robot.setTurbo(Boolean(own.turbo));
@@ -251,17 +264,60 @@ class PowerUps {
       const toBall = away(ball.ballObj.ballMesh.position), distance = toBall.length();
       ball.launch(toBall.normalize().multiplyScalar(push(distance, 115, 320)).setY(14));
     });
-    Graphics.createShockwave(centre.x, centre.z, POWERS.shockwave.color, 130);
+    this.showShockwave(player);
+  }
+  showShockwave(player) {
+    const { x, z } = this.robots[player].robotObj.body.position;
+    Graphics.createShockwave(x, z, POWERS.shockwave.color, 130);
     Sound.powerShot();
+    Online.report("shockwave", { player });
   }
 
   swapPlaces() {
+    this.showSwap();
     const places = this.robots.map((robot) => robot.robotObj.body.position.clone());
-    this.robots.forEach((robot, player) => {
-      robot.rebuild({ position: places[1 - player], stop: true });
-      Graphics.createShockwave(places[player].x, places[player].z, POWERS.places.color, 26);
-    });
+    this.robots.forEach((robot, player) => robot.rebuild({ position: places[1 - player], stop: true }));
     this.robots.forEach((robot) => this.balls.forEach((ball) => ball.moveAwayFrom(robot)));
+  }
+
+  showSwap() {
+    this.robots.forEach(({ robotObj }) => {
+      const { x, z } = robotObj.body.position;
+      Graphics.createShockwave(x, z, POWERS.places.color, 26);
+    });
+    Online.report("places");
+  }
+
+  // ------------------------------------------------------ on the guest's computer
+
+  // What the host says. Anything that makes no sense is left out.
+  follow(type, message) {
+    const player = message.player === 1 ? 1 : 0;
+    const known = (power) => typeof power === "string" && Object.prototype.hasOwnProperty.call(POWERS, power);
+    if (type === "bubble") {
+      const [x, z] = [message.x, message.z].map(Number);
+      if (known(message.power) && Number.isFinite(x + z) && this.bubbles.length < 20) this.addBubble({ ...message, x, z });
+    } else if (type === "collect") {
+      const bubble = this.bubbles.find(({ id }) => id === message.id);
+      if (bubble) this.collect(player, bubble);
+    } else if (type === "effects") {
+      this.active = [0, 1].map((i) => {
+        const clean = {};
+        Object.entries((message.active && message.active[i]) || {}).forEach(([power, left]) => {
+          if (known(power) && POWERS[power].seconds && left > 0) clean[power] = Math.min(Number(left), POWERS[power].seconds);
+        });
+        return clean;
+      });
+      this.update();
+    } else if (type === "shockwave") this.showShockwave(player);
+    else if (type === "places") this.showSwap();
+    else if (type === "shot") Sound.powerShot();
+  }
+  // The effects run down here as well, but only the host ends them
+  tickMirrored(dt) {
+    this.active.forEach((active) =>
+      Object.keys(active).forEach((power) => (active[power] = Math.max(0.01, active[power] - dt))));
+    this.warn();
   }
 
   // Runs once per physics step
@@ -303,6 +359,7 @@ class PowerUps {
     const direction = hit.multiplyScalar(helps ? 0.55 : 1).addScaledVector(goal, helps ? 0.45 : 0).normalize();
     ball.launch(direction.multiplyScalar(BALL_LIMIT.speed * 0.98).setY(12));
     Sound.powerShot();
+    Online.report("shot");
   }
 }
 
